@@ -38,6 +38,8 @@ type preparation struct {
 	subtitles      Subtitles
 	// caption is the source caption fetched once, nil where none can be shown.
 	caption *fetchedCaption
+	// Published with the presentation and immutable while its handlers serve.
+	publishedCaptions []media.Caption
 }
 
 func newPreparation(ctx context.Context, c Cast, a recovery.Attempt, releases *releases, failures chan<- error) *preparation {
@@ -109,6 +111,7 @@ func (s *preparation) inspectPresentation() (p inspectedPresentation, err error)
 		p.runtime += p.resumeAt
 	}
 	p.captions = s.shownCaptions(p.reached.began)
+	s.publishedCaptions = p.captions
 	switch p.kind {
 	case compose.Handoff:
 		primary, _ := s.attempt.Program.PrimaryInput()
@@ -255,7 +258,7 @@ func (s *preparation) publishSource(in media.Input, kind compose.Kind) (*url.URL
 	if kind == compose.Redirect {
 		handler = forward.Redirect(client, in.URL, in.ContentType, served)
 	} else {
-		handler = forward.Handler(client, in.URL, in.Headers, in.ContentType, served)
+		handler = withCaptionInfo(s.ctx, forward.Handler(client, in.URL, in.Headers, in.ContentType, served), s.publishedCaptions)
 	}
 	mux.Handle("GET /"+name, handler)
 	pub, err := s.Publisher.Publish(s.ctx, mux)

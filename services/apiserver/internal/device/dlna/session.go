@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"net/url"
 	"sync/atomic"
 	"time"
@@ -68,11 +69,22 @@ func (s *session) Play(ctx context.Context, playback device.Playback) error {
 	if !ok {
 		return fmt.Errorf("the device does not advertise container %v", playback.Container())
 	}
-	metadata, err := buildDIDLMetadata(entry, playback)
+	samsung := samsungRenderer(s.transport.RootDevice)
+	metadata, err := buildDIDLMetadata(entry, playback, samsung)
 	if err != nil {
 		return fmt.Errorf("building DIDL-Lite metadata: %w", err)
 	}
 	direct := playback.Play.GetSource().GetDirect()
+	if caption := shownCaption(playback.Play.GetCaptions()); caption != nil {
+		mode := "res"
+		if samsung && caption.GetFormat() == mediav1.CaptionFormat_CAPTION_FORMAT_SRT {
+			mode = "res+sec"
+		}
+		slog.InfoContext(ctx, "dlna announcing caption", "device", s.name(), "format", caption.GetFormat(),
+			"mode", mode, "caption_url", captionLogURL(caption.GetUrl()))
+	} else {
+		slog.InfoContext(ctx, "dlna no caption to announce", "device", s.name())
+	}
 	resumeAt := playback.Play.GetSource().GetResumeAt().AsDuration()
 	if !direct {
 		slog.DebugContext(ctx, "DIDL metadata", "xml", metadata)
@@ -147,6 +159,18 @@ func (s *session) Play(ctx context.Context, playback device.Playback) error {
 		return s.startDirect(ctx, playback.URL, resumeAt)
 	}
 	return nil
+}
+
+// Only log the local publication. Externally supplied URLs may carry credentials.
+func captionLogURL(value string) string {
+	u, err := url.Parse(value)
+	if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "[redacted]"
+	}
+	if ip, err := netip.ParseAddr(u.Hostname()); err == nil && (ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast()) {
+		return u.String()
+	}
+	return "[external URL]"
 }
 
 func (s *session) startDirect(ctx context.Context, streamURL *url.URL, resumeAt time.Duration) error {
