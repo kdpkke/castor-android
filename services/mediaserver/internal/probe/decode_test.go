@@ -14,6 +14,21 @@ func probeJSON(format, streams string) []byte {
 	return []byte(`{"streams":[` + streams + `],"format":{` + format + `}}`)
 }
 
+func TestProbeReportsEmbeddedSubtitleTracks(t *testing.T) {
+	subtitles := `{"index":3,"codec_type":"subtitle","codec_name":"subrip","tags":{"language":"ita"}},{"index":4,"codec_type":"subtitle","codec_name":"hdmv_pgs_subtitle","tags":{"language":"eng"}}`
+	info, err := decode(probeJSON(`"format_name":"matroska"`, h264Stream+","+subtitles), 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []media.SubtitleTrack{
+		{Index: 3, Codec: "subrip", Language: "ita"},
+		{Index: 4, Codec: "hdmv_pgs_subtitle", Language: "eng"},
+	}
+	if !slices.Equal(info.SubtitleTracks, want) {
+		t.Errorf("subtitle tracks = %v, want %v", info.SubtitleTracks, want)
+	}
+}
+
 func TestProbeDistinguishesUnknownAndZeroMediaOrigins(t *testing.T) {
 	for _, value := range []string{"0", "10.25", "N/A", "NaN", "Inf", "999999999999999"} {
 		info, err := decode(probeJSON(fmt.Sprintf(`"format_name":"mpegts","start_time":%q`, value), h264Stream), 0, 0)

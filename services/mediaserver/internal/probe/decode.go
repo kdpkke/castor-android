@@ -145,6 +145,10 @@ func decode(out []byte, videoIndex, audioIndex int) (media.ProbeInfo, error) {
 				info = info.Hearing(track)
 			}
 			audioSeen++
+		case "subtitle":
+			info.SubtitleTracks = append(info.SubtitleTracks, media.SubtitleTrack{
+				Index: s.Index, Codec: media.Codec(s.CodecName), Language: s.Tags.Language,
+			})
 		}
 	}
 	if len(result.Programs) > 0 {

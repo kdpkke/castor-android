@@ -61,19 +61,35 @@ func (s Shape) handoff() bool {
 
 // forwards is a Native source castor may forward unchanged: one finished file the device plays as it is, within the ceiling.
 // An optimized cast is still served, so castor keeps pacing and lightening it for the device.
-func (s Shape) forwards() bool {
+func (s Shape) forwards() bool { return s.OriginalForwardReason() == "eligible" }
+
+// OriginalForwardReason reports the first condition that prevents relaying the original file.
+func (s Shape) OriginalForwardReason() string {
 	primary, ok := s.Program.PrimaryInput()
-	if !ok || !s.PreserveSource || s.Delivery == DeliveryServe {
-		return false
-	}
-	// A self-fetching device can use a remote source directly. A phone's private
-	// file listener is local to Castor, so its byte ranges go through the forward.
-	if s.Device.SelfFetch && primary.HasRemoteHost() {
-		return false
+	switch {
+	case !ok:
+		return "no primary input"
+	case !s.PreserveSource:
+		return "optimized playback"
+	case s.Delivery == DeliveryServe:
+		return "served delivery requested"
+	case s.Device.SelfFetch && primary.HasRemoteHost():
+		// Phone-local sources still use the byte-range forward.
+		return "device fetches at the origin"
+	case !s.Program.Forwardable():
+		return "source cannot be forwarded as one finished file at this offset"
 	}
 	probe, measured := s.Program.Measurement()
-	return s.Program.Forwardable() && measured &&
-		s.Device.AcceptsOriginal(primary.ContentType, probe, s.PreserveSource) && s.withinCeiling(probe)
+	switch {
+	case !measured:
+		return "source not measured"
+	case !s.Device.AcceptsOriginal(primary.ContentType, probe, s.PreserveSource):
+		return "renderer capabilities do not match the source"
+	case !s.withinCeiling(probe):
+		return "source exceeds quality limit"
+	default:
+		return "eligible"
+	}
 }
 
 // withinCeiling: the source's own picture and rate, which nothing in between can lighten.

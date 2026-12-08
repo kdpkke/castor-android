@@ -78,17 +78,26 @@ func (s *preparation) shownCaptions(start time.Duration) []media.Caption {
 func (s *preparation) fetchCaption() *fetchedCaption {
 	want := s.Captions
 	published := s.attempt.Rendition.Captions
-	if want == nil || len(published) == 0 {
+	if want == nil || len(want.Languages) == 0 {
+		slog.InfoContext(s.ctx, "no source subtitles requested", "published", len(published))
 		return nil
+	}
+	if len(published) == 0 {
+		slog.InfoContext(s.ctx, "source publishes no separate captions", "requested", want.Languages, "published", 0)
+		return nil
+	}
+	var available []string
+	for _, track := range published {
+		available = append(available, track.Language)
 	}
 	format, ok := captionFormat(s.capabilities)
 	if !ok {
-		slog.InfoContext(s.ctx, "the source publishes captions, but the device shows none")
+		slog.InfoContext(s.ctx, "renderer declares no caption format", "requested", want.Languages, "available", available, "published", len(published))
 		return nil
 	}
 	matches := captions.Matches(published, want.Languages)
 	if len(matches) == 0 {
-		slog.InfoContext(s.ctx, "the source publishes no caption in the language asked", "published", len(published))
+		slog.InfoContext(s.ctx, "the source publishes no caption in the language asked", "requested", want.Languages, "available", available, "published", len(published))
 		return nil
 	}
 	primary, _ := s.attempt.Program.PrimaryInput()
@@ -99,9 +108,11 @@ func (s *preparation) fetchCaption() *fetchedCaption {
 	for _, pick := range matches {
 		vtt, err := captions.FetchAt(s.ctx, want.Client, pick, primary.Headers, origin)
 		if err != nil {
-			slog.WarnContext(s.ctx, "source caption unavailable, trying the next track", "language", pick.Language, "error", err)
+			slog.WarnContext(s.ctx, "source caption unavailable, trying the next track", "language", pick.Language, "error", err, "requested", want.Languages, "available", available, "published", len(published))
 			continue
 		}
+		slog.InfoContext(s.ctx, "source caption fetched", "language", pick.Language, "requested", want.Languages,
+			"available", available, "published", len(published))
 		return &fetchedCaption{language: pick.Language, name: pick.Name, format: format, vtt: vtt}
 	}
 	return nil

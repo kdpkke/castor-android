@@ -31,6 +31,16 @@ func TestSamsungRendererOffersSRTWithoutAdvertisingIt(t *testing.T) {
 	}
 }
 
+func TestAnMKVAliasAllowsTheSameNativeTrialAsMatroska(t *testing.T) {
+	caps, sinks := parseSinkProtocolInfo("http-get:*:video/x-mkv:*")
+	if !caps.GetNativePlaybackTrial() || len(caps.GetFormats()) != 1 {
+		t.Fatalf("native MKV capabilities = %v", caps)
+	}
+	if got := sinks[mediav1.Container_CONTAINER_MKV].mime; got != "video/x-mkv" {
+		t.Fatalf("MKV announced as %q, want the receiver's MIME", got)
+	}
+}
+
 func TestRendererWithoutConnectionManagerKeepsConservativePlayback(t *testing.T) {
 	location, err := url.Parse("http://renderer.test/description.xml")
 	if err != nil {

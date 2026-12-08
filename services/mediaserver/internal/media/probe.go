@@ -45,6 +45,8 @@ type ProbeInfo struct {
 	AudioBitrate    Bitrate // what the track alone weighs, 0 if unknown
 	// AudioTracks are the input's audio tracks in ffmpeg's kind-relative order.
 	AudioTracks []AudioTrack
+	// SubtitleTracks describes embedded tracks in the probed input.
+	SubtitleTracks []SubtitleTrack
 
 	VideoHeights []int
 
@@ -62,6 +64,36 @@ type DolbyVision struct {
 	Profile, Level int
 	// Compatibility is what a device without Dolby Vision shows: 1 HDR10, 2 SDR, 4 HLG, 0 nothing usable.
 	Compatibility int
+}
+
+type SubtitleTrack struct {
+	Index    int
+	Codec    Codec
+	Language string
+}
+
+// SubtitleKind describes whether a track contains text, images, or an unknown encoding.
+func (t SubtitleTrack) Kind() string {
+	switch t.Codec {
+	case "subrip", "srt", "ass", "ssa", "webvtt", "mov_text", "text":
+		return "text"
+	case "hdmv_pgs_subtitle", "dvb_subtitle", "dvd_subtitle", "xsub":
+		return "bitmap"
+	default:
+		return "unknown"
+	}
+}
+
+// MatroskaEncoder is the FFmpeg codec argument for a supported text track.
+func (t SubtitleTrack) MatroskaEncoder() string {
+	switch t.Codec {
+	case "subrip", "srt", "ass", "ssa", "webvtt":
+		return "copy"
+	case "mov_text":
+		return "srt"
+	default:
+		return ""
+	}
 }
 
 type AudioTrack struct {
@@ -126,6 +158,7 @@ func (p ProbeInfo) Clone() ProbeInfo {
 	}
 	p.VideoHeights = slices.Clone(p.VideoHeights)
 	p.AudioTracks = slices.Clone(p.AudioTracks)
+	p.SubtitleTracks = slices.Clone(p.SubtitleTracks)
 	p.ProgramHeights = maps.Clone(p.ProgramHeights)
 	p.InputStarts = maps.Clone(p.InputStarts)
 	return p

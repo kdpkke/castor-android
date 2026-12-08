@@ -3,6 +3,7 @@ package encoding
 
 import (
 	"fmt"
+	"strconv"
 
 	"github.com/stupside/castor/services/mediaserver/internal/cast/encoding/codec"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/encoding/container"
@@ -27,11 +28,12 @@ func FromPipe(pace fetch.Pace) EncodeInput {
 func FromSource(source ProgramSource) EncodeInput { return EncodeInput{source: source} }
 
 type EncodeOptions struct {
-	Input  EncodeInput
-	Probe  media.ProbeInfo                // Measurement copy decisions were made from.
-	Format container.Format               // Container to produce.
-	Video  codec.Track[codec.VideoEncode] // Video axis of the encode.
-	Audio  codec.Track[codec.AudioEncode] // Audio axis of the encode.
+	Input     EncodeInput
+	Probe     media.ProbeInfo                // Measurement copy decisions were made from.
+	Format    container.Format               // Container to produce.
+	Video     codec.Track[codec.VideoEncode] // Video axis of the encode.
+	Audio     codec.Track[codec.AudioEncode] // Audio axis of the encode.
+	Subtitles []media.SubtitleTrack          // Selected text tracks of a single direct input, in preference order.
 	// KeepTimeline keeps the input's timestamps, so encodes of one buffer from different places join into one timeline.
 	KeepTimeline bool
 }
@@ -74,6 +76,30 @@ func encodeMapArgs(opts EncodeOptions) []string {
 	return sourceMapArgs(opts.Input.source, video, audio)
 }
 
+func encodeSubtitleArgs(opts EncodeOptions) ([]string, error) {
+	if len(opts.Subtitles) == 0 {
+		return nil, nil
+	}
+	if opts.Input.piped || len(opts.Input.source.program.Inputs) != 1 || opts.Format.Muxer != ffmpeg.FormatMatroska {
+		return nil, fmt.Errorf("embedded subtitle mapping needs one source and Matroska output")
+	}
+	var args []string
+	for i, track := range opts.Subtitles {
+		encoder := track.MatroskaEncoder()
+		if encoder == "" || track.Index < 0 {
+			return nil, fmt.Errorf("unsupported embedded subtitle %d (%s)", track.Index, track.Codec)
+		}
+		index := strconv.Itoa(i)
+		disposition := "0"
+		if i == 0 {
+			disposition = "default"
+		}
+		args = append(args, "-map", "0:"+strconv.Itoa(track.Index), "-c:s:"+index, encoder,
+			"-metadata:s:s:"+index, "language="+track.Language, "-disposition:s:"+index, disposition)
+	}
+	return args, nil
+}
+
 func encodeOutputTarget(opts EncodeOptions, burnIn string) []string {
 	args := []string{"-progress", ffmpeg.ProgressPipe}
 	if burnIn != "" {
@@ -95,6 +121,10 @@ func EncodeArgs(opts EncodeOptions) (ffmpeg.Command, error) {
 	if opts.Format.Muxer == "" {
 		return ffmpeg.Command{}, fmt.Errorf("no output container: EncodeOptions.Format is unset")
 	}
+	subtitles, err := encodeSubtitleArgs(opts)
+	if err != nil {
+		return ffmpeg.Command{}, err
+	}
 	codecs, output, err := trackArgs(opts.Probe, opts.Format, opts.Video, opts.Audio)
 	if err != nil {
 		return ffmpeg.Command{}, err
@@ -114,6 +144,7 @@ func EncodeArgs(opts EncodeOptions) (ffmpeg.Command, error) {
 	args = append(args, encodeInputArgs(opts.Input, opts.KeepTimeline)...)
 	args = append(args, encodeMapArgs(opts)...)
 	args = append(args, codecs...)
+	args = append(args, subtitles...)
 	args = append(args, "-strict", "-2")
 	args = append(args, output...)
 	return ffmpeg.NewCommand(append(args, encodeOutputTarget(opts, burnIn)...)), nil

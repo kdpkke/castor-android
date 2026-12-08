@@ -51,6 +51,14 @@ var formats = map[string]Format{
 			Output: ffmpeg.StdoutPipe,
 		},
 	},
+	media.MKV: {
+		ContentType: media.MKV, Extension: ".mkv", Muxer: ffmpeg.FormatMatroska, Delivery: DeliverStream,
+		Tuning: Tuning{
+			// Bound clusters so a renderer can start reading the growing file.
+			Args:   []string{"-cluster_time_limit", "1000", "-flush_packets", "1"},
+			Output: ffmpeg.StdoutPipe,
+		},
+	},
 	media.MP4: {
 		ContentType: media.MP4, Extension: ".mp4", Muxer: ffmpeg.FormatMP4, Delivery: DeliverStream, Framing: media.FramingOutOfBand,
 		Tuning: Tuning{

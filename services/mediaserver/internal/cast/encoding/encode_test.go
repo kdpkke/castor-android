@@ -34,6 +34,37 @@ func testFormat(contentType string) container.Format {
 	return f
 }
 
+func TestMatroskaCommandMapsOnlySelectedSubtitleTracks(t *testing.T) {
+	source := muxedSource(t, mustURL(t, "http://example.test/movie.mkv"), media.MKV, fetch.Policy{})
+	format := testFormat(media.MKV)
+	opts := EncodeOptions{
+		Input: FromSource(source), Format: format, Video: codec.CopyVideo(), Audio: codec.CopyAudio(),
+		Probe: media.ProbeInfo{VideoCodec: media.CodecH264, AudioCodec: media.CodecAAC},
+		Subtitles: []media.SubtitleTrack{
+			{Index: 5, Codec: "mov_text", Language: "eng"},
+			{Index: 3, Codec: "subrip", Language: "ita"},
+			{Index: 4, Codec: "ass", Language: "ita-IT"},
+		},
+	}
+	args := mustEncodeArgs(t, opts)
+	for _, want := range []string{
+		"-map 0:5 -c:s:0 srt -metadata:s:s:0 language=eng -disposition:s:0 default",
+		"-map 0:3 -c:s:1 copy -metadata:s:s:1 language=ita -disposition:s:1 0",
+		"-map 0:4 -c:s:2 copy -metadata:s:s:2 language=ita-IT -disposition:s:2 0",
+		"-f matroska",
+	} {
+		if !strings.Contains(strings.Join(args, " "), want) {
+			t.Errorf("ffmpeg arguments lack %q: %v", want, args)
+		}
+	}
+	for _, bitmap := range []media.Codec{"hdmv_pgs_subtitle", "dvb_subtitle", "dvd_subtitle"} {
+		opts.Subtitles = []media.SubtitleTrack{{Index: 2, Codec: bitmap, Language: "ita"}}
+		if _, err := EncodeArgs(opts); err == nil {
+			t.Errorf("mapped unsupported bitmap track %s", bitmap)
+		}
+	}
+}
+
 func TestOmittedTracksAreNotMappedOrAdapted(t *testing.T) {
 	source := muxedSource(t, mustURL(t, "http://example.test/movie.mkv"), media.MKV, fetch.Policy{})
 	for _, input := range []EncodeInput{FromPipe(fetch.Pace{}), FromSource(source)} {

@@ -40,6 +40,8 @@ type preparation struct {
 	caption *fetchedCaption
 	// Published with the presentation and immutable while its handlers serve.
 	publishedCaptions []media.Caption
+	remuxSubtitles    []media.SubtitleTrack
+	originalSubtitles bool
 }
 
 func newPreparation(ctx context.Context, c Cast, a recovery.Attempt, releases *releases, failures chan<- error) *preparation {
@@ -98,14 +100,19 @@ func (s *preparation) inspectPresentation() (p inspectedPresentation, err error)
 		return p, err
 	}
 	s.caption = s.fetchCaption()
+	s.measureEmbeddedInput()
+	p.kind = s.compose()
 	if s.PreserveSource && s.transcribing() {
 		return p, fmt.Errorf("%w: generated subtitles require conversion", media.ErrNativeIncompatible)
 	}
 	if err := s.ctx.Err(); err != nil {
 		return p, err
 	}
-	p.kind = s.compose()
 	p.runtime, p.live, p.reached.began = s.attempt.Runtime(), s.attempt.Live(), s.attempt.Program.Start
+	if p.runtime == 0 && (s.originalSubtitles || len(s.remuxSubtitles) > 0) {
+		probe, _ := s.attempt.Program.Measurement()
+		p.runtime = max(0, probe.Duration-s.attempt.Program.Start)
+	}
 	if p.kind.DeviceFetches() {
 		p.resumeAt, p.reached.began = p.reached.began, 0
 		p.runtime += p.resumeAt
@@ -230,6 +237,7 @@ func (s *preparation) compose() compose.Kind {
 		Rate:           s.attempt.SelfFetchRate(),
 		PreserveSource: s.PreserveSource,
 	}
+	forwardReason := shape.OriginalForwardReason()
 	kind := compose.For(shape)
 	if (shape.Delivery == compose.DeliveryPreferDirect || shape.Delivery == compose.DeliveryRedirect) && shape.Program.Start > 0 && s.attempt.Runtime() > 0 {
 		// The opted-in renderer can try the whole file and seek; if it refuses,
@@ -239,12 +247,42 @@ func (s *preparation) compose() compose.Kind {
 			kind = whole
 		}
 	}
-	// Requested transcription needs a buffered PCM feed whenever no usable
-	// native captions are shown, including sources that publish no caption track.
-	if s.transcribing() {
+	primary, _ := s.attempt.Program.PrimaryInput()
+	probe, _ := s.attempt.Program.Measurement()
+	matching, text, subtitleReason := s.embedded(shape, probe)
+	if len(matching) > 0 && !shape.Device.SelfFetch && primary.ContentType == media.MKV &&
+		shape.Device.CanPlaySourceIn(media.MKV, probe) && !kind.Original() {
+		// Prefer the untouched file when it fits the requested settings and can carry the subtitles.
+		original := shape
+		original.Program.Start = s.attempt.Program.Start
+		original.PreserveSource = true
+		if compose.For(original) == compose.Forward {
+			kind, forwardReason = compose.Forward, "requested embedded subtitles kept in original"
+		}
+	}
+	s.originalSubtitles = kind.Original() && len(matching) > 0 && !shape.Device.SelfFetch && primary.ContentType == media.MKV
+	s.remuxSubtitles = nil
+	if !kind.Original() && len(text) > 0 {
+		kind, s.remuxSubtitles = compose.Remux, text
+	}
+	// Requested transcription needs a buffered PCM feed when there are no usable source subtitles.
+	transcribing := s.transcribing()
+	if transcribing {
 		kind = compose.ReadOnce
 	}
-	slog.InfoContext(s.ctx, "cast composition", "composition", string(kind))
+	slog.InfoContext(s.ctx, "cast composition", "composition", string(kind),
+		"delivery", shape.Delivery, "native", shape.PreserveSource, "offset", s.attempt.Program.Start,
+		"source_type", primary.ContentType, "inputs", len(s.attempt.Program.Inputs),
+		"track_selection", s.attempt.Program.NeedsTrackSelection,
+		"transcribing", transcribing, "original_forward", forwardReason)
+	if kind.Original() {
+		if len(matching) > 0 {
+			slog.InfoContext(s.ctx, "embedded subtitles kept by delivering the original file", "requested_matches", len(matching))
+		}
+		s.logEmbedded(probe, nil, true, "")
+	} else if len(s.remuxSubtitles) == 0 {
+		s.logEmbedded(probe, nil, false, subtitleReason)
+	}
 	return kind
 }
 
@@ -270,7 +308,9 @@ func (s *preparation) publishSource(in media.Input, kind compose.Kind) (*url.URL
 }
 
 // transcribing is a cast whose subtitles castor makes from the sound, since the source shows none.
-func (s *preparation) transcribing() bool { return s.subtitles != nil && s.caption == nil }
+func (s *preparation) transcribing() bool {
+	return s.subtitles != nil && s.caption == nil && !s.originalSubtitles && len(s.remuxSubtitles) == 0
+}
 
 // follow points the inputs whose timelines castor keeps at castor's republished playlists, which unfollow gives back.
 func (s *preparation) follow(program media.Program) (followed media.Program, unfollow func() error, err error) {

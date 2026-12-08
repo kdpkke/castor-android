@@ -77,6 +77,7 @@ func (p sourceProber) Probe(ctx context.Context) (media.ProbeInfo, media.Reach, 
 			info.ContentType = measured.ContentType
 			info.BitRate = measured.BitRate
 			info.Duration = measured.Duration
+			info.SubtitleTracks = measured.SubtitleTracks
 		}
 		// The ladder travels with the video half (worth most where alternatives are measured).
 		if videoIndex >= 0 {

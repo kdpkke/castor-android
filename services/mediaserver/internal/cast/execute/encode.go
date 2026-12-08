@@ -17,6 +17,7 @@ import (
 	"github.com/stupside/castor/services/mediaserver/internal/cast/encoding/container"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/encoding/fetch"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/output"
+	"github.com/stupside/castor/services/mediaserver/internal/cast/output/progressive"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/output/storage"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/teardown"
 	"github.com/stupside/castor/services/mediaserver/internal/ffmpeg"
@@ -44,6 +45,14 @@ func (s *preparation) encode(f feed, burn burnRenderer) (encodePlan, error) {
 		runtime = s.attempt.Runtime()
 	}
 	selections := s.Outputs.Selections(caps, captions, runtime, f.live())
+	if len(s.remuxSubtitles) > 0 && f.buffered == nil {
+		mkv := caps
+		mkv.Formats = slices.DeleteFunc(slices.Clone(caps.Formats), func(format media.FormatSupport) bool {
+			return format.Transport != media.TransportMKV
+		})
+		preferred := output.Factory{progressive.Adapter{Matroska: true}}.Selections(mkv, nil, runtime, f.live())
+		selections = append(preferred, selections...)
+	}
 	if len(selections) == 0 {
 		if s.PreserveSource {
 			return encodePlan{}, fmt.Errorf("%w: no compatible delivery adapter", media.ErrNativeIncompatible)
@@ -72,8 +81,15 @@ func (s *preparation) encode(f feed, burn burnRenderer) (encodePlan, error) {
 			planningErr = errors.Join(planningErr, fmt.Errorf("%s: %w", into.ContentType, err))
 			continue
 		}
+		var tracks []media.SubtitleTrack
+		if into.ContentType == media.MKV {
+			tracks = s.remuxSubtitles
+		}
+		if len(s.remuxSubtitles) > 0 {
+			s.logEmbedded(facts.probe, tracks, false, "Matroska output was unavailable for the selected playback envelope")
+		}
 		return encodePlan{delivery: selected, captioned: captions != nil,
-			Input: input, Format: into, Probe: facts.probe,
+			Input: input, Format: into, Probe: facts.probe, Subtitles: tracks,
 			Video: decided.Video, Audio: decided.Audio}, nil
 	}
 	return encodePlan{}, fmt.Errorf("no usable playback envelope: %w", planningErr)

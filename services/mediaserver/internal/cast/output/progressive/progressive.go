@@ -10,14 +10,17 @@ import (
 	"time"
 )
 
-type Adapter struct{}
+type Adapter struct {
+	// Matroska is enabled only for a finite program with requested embedded subtitles.
+	Matroska bool
+}
 
-func (Adapter) Select(f media.FormatSupport, c *output.Captions, _ time.Duration) (output.Plan, bool) {
-	if c != nil {
+func (a Adapter) Select(f media.FormatSupport, c *output.Captions, _ time.Duration) (output.Plan, bool) {
+	if c != nil || f.Transport == media.TransportMKV && !a.Matroska {
 		return nil, false
 	}
 	switch f.Transport {
-	case media.TransportMP4, media.TransportMPEGTS:
+	case media.TransportMP4, media.TransportMPEGTS, media.TransportMKV:
 		format, _ := container.For(f.Transport.ContentType())
 		return streamPlan{format}, true
 	}
