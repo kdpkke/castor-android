@@ -116,6 +116,12 @@ func checkSwitchedStream(t *testing.T, served []byte, ceiling media.Bitrate) {
 	if err := os.WriteFile(file, served, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	_, sounds := tsOpenings(served)
+	for i := 1; i < len(sounds); i++ {
+		if sounds[i] <= sounds[i-1] {
+			t.Fatalf("audio PTS at PES %d went from %s to %s", i, sounds[i-1], sounds[i])
+		}
+	}
 	perSecond, jump := bitrates(t, ffprobePath, file)
 	if jump > 0.5 {
 		t.Errorf("the timestamps jump %.2fs somewhere: the cut did not join one timeline", jump)

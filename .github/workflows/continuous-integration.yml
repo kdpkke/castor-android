@@ -43,8 +43,8 @@ jobs:
       - run: |
           # Monthly snapshots are retained longer than daily builds.
           archive="$RUNNER_TEMP/castor-host-ffmpeg.tar.xz"
-          curl -fsSL --retry 3 -o "$archive" https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-10-31-12-59/ffmpeg-n9.0.2-39-g7adfbe40dc-linux64-gpl-9.0.tar.xz
-          printf '%s  %s\n' '73e29a56974ae5a651133a04584c7483b21afe941e17dc91d79814a758b608d3' "$archive" | sha256sum --check
+          curl -fsSL --retry 3 -o "$archive" https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n9.1-7-gb19b76de55-linux64-gpl-9.1.tar.xz
+          printf '%s  %s\n' '1baa4ab43583a6c9882e7c7e61ed3bf16f8f09254c9a4265d616c30fe1fdf173' "$archive" | sha256sum --check
           sudo tar -xJf "$archive" --strip-components=2 -C /usr/local/bin --wildcards '*/bin/ffmpeg' '*/bin/ffprobe'
       - run: |
           eval "$(make env)"

@@ -15,6 +15,7 @@ import (
 	"github.com/stupside/castor/services/mediaserver/internal/cast/encoding"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/health"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/splice"
+	"github.com/stupside/castor/services/mediaserver/internal/cast/splice/mpegts"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/teardown"
 	"github.com/stupside/castor/services/mediaserver/internal/ffmpeg"
 	"github.com/stupside/castor/services/mediaserver/internal/media"
@@ -201,6 +202,12 @@ func (f *stages) advance() bool {
 	f.retired = append(f.retired, f.cur)
 	f.base += f.cur.passed
 	_ = f.cur.in.Close()
+	if f.cur.carry.sounded && f.next.carry.scan != nil {
+		// New audio can start before the old encoder's last PES even when the input cut is on a keyframe.
+		sound := f.cur.carry.sound
+		f.next.out = bufio.NewReader(mpegts.TrimEncoderAudio(f.next.out, sound+time.Nanosecond))
+		f.next.carry.sound, f.next.carry.sounded = sound, true
+	}
 	f.cur, f.next = f.next, nil
 	return true
 }
