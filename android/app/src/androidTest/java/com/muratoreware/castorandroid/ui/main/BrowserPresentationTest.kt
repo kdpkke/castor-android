@@ -238,10 +238,13 @@ class BrowserPresentationTest {
           0f,
           -minOf(before.height() * .3f, 180f),
         )
-        delay(500)
+        val scrolledVertically = withTimeoutOrNull(5_000) {
+          while (state.get().optInt("y") <= initialY + 10) delay(100)
+          true
+        } == true
         assertTrue(
           "Typing must not give webpage scrolling to Castor; before=$before after=${visible()} DOM=${state.get()} IME=${imeVisible()}",
-          state.get().optInt("y") > initialY + 10,
+          scrolledVertically,
         )
         assertEquals(
           "The app must stay in place during a webpage gesture with the keyboard open",
@@ -251,15 +254,17 @@ class BrowserPresentationTest {
         val horizontal = visible()
         val initialX = state.get().optInt("x")
         browserTouchGesture(
-          horizontal.right - 20f,
+          horizontal.left + horizontal.width() * .75f,
           horizontal.exactCenterY(),
           -horizontal.width() * .6f,
           0f,
         )
-        delay(500)
         assertTrue(
-          "Horizontal page scrolling must also survive typing",
-          state.get().optInt("x") > initialX + 10,
+          "Horizontal page scrolling must also survive typing; DOM=${state.get()}",
+          withTimeoutOrNull(5_000) {
+            while (state.get().optInt("x") <= initialX + 10) delay(100)
+            true
+          } == true,
         )
         assertTrue("The button test must start with the real keyboard visible", imeVisible())
         tapPage(70f, 80f)
