@@ -3,6 +3,20 @@
 Plain-language notes for each Android release. The Italian version follows the
 English one.
 
+## 2.4.0 — 2026-12-08
+
+- Chromecast retries with compatible TLS settings when the receiver rejects the first handshake.
+- DLNA recovers when a TV refuses Play while switching streams after a seek.
+- Samsung DLNA receivers can request separate SRT subtitles. When requested subtitles are embedded in a file, Castor can keep the original Matroska file or carry the selected text tracks in a new Matroska stream.
+- Debug exports report the failed connection phase, playback retry, and subtitle delivery decision.
+
+### Italiano
+
+- Chromecast riprova con impostazioni TLS compatibili se il ricevitore rifiuta il primo handshake.
+- DLNA può recuperare quando la TV rifiuta Play durante il cambio di flusso dopo un salto.
+- I televisori Samsung via DLNA possono richiedere i sottotitoli SRT separati. Per le tracce interne, Castor può mantenere il file Matroska originale o trasferire le tracce testuali scelte in un nuovo flusso Matroska.
+- Il file di log indica la fase di connessione fallita, i tentativi di riproduzione e il percorso scelto per i sottotitoli.
+
 ## 2.3.0 — 2026-11-25
 
 - HLS with MPEG-TS in PNG pixels (KWP1/kwLn or TIKTIKPX with a variable-length prefix).
