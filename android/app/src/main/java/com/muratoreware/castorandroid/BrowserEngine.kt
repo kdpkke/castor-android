@@ -115,7 +115,11 @@ internal class BrowserEngine private constructor(private val context: Context) {
     check(blockers.keys.all { enabled[it]?.metaData?.disabledFlags == 0 }) {
       "Both uBlock Origin and AdGuard must be enabled before opening a page"
     }
-    awaitFiltering()
+    if (!awaitFiltering(60_000)) {
+      throw java.io.IOException(
+        "uBlock Origin and AdGuard did not start filtering. Close the page and try again."
+      )
+    }
     val capture =
       controller
         .ensureBuiltIn("resource://android/assets/castor-browser/", "capture@castor.android")
@@ -165,43 +169,45 @@ internal class BrowserEngine private constructor(private val context: Context) {
     }
   }
 
-  // Enabled is not filtering: a newly installed or started extension enables before its engine has
-  // loaded rules. Load a loopback page whose ad script both bundled lists refuse
-  // (`/ads/custom_ads.js$script`) until a blocker actually stops it. No external host is contacted.
-  private suspend fun awaitFiltering() {
-    val probe = withContext(Dispatchers.IO) { BlockerProbe() }
-    try {
-      withTimeoutOrNull(60_000) {
-        while (true) {
-          probe.requests.clear()
-          // A fresh session per attempt: Android may kill a content process under memory pressure,
-          // which leaves the previous session closed.
-          val session = GeckoSession().apply { open(runtime) }
-          val ran =
-            try {
-              session.setActive(true)
-              session.loadUri(probe.url(BlockerProbe.PAGE))
-              withTimeoutOrNull(10_000) {
-                while (BlockerProbe.CONTROL !in probe.requests) delay(100)
+  // Enabled is not filtering: an extension may still be loading its rules. The loopback probe
+  // checks several shared rules because filter updates can retire an individual rule.
+  internal suspend fun awaitFiltering(timeoutMillis: Long): Boolean =
+    withContext(Dispatchers.Main) {
+      val probe = withContext(Dispatchers.IO) { BlockerProbe() }
+      try {
+        var attempt = 0
+        withTimeoutOrNull(timeoutMillis) {
+          while (true) {
+            val prefix = "/${++attempt}"
+            probe.requests.clear()
+            // A fresh session per attempt: Android may have killed the previous content process.
+            val session = GeckoSession().apply { open(runtime) }
+            val ran =
+              try {
+                session.setActive(true)
+                session.loadUri(probe.url(prefix + BlockerProbe.PAGE))
+                withTimeoutOrNull(10_000) {
+                  while (prefix + BlockerProbe.CONTROL !in probe.requests) delay(100)
+                }
+              } finally {
+                session.close()
               }
-            } finally {
-              session.close()
+            if (ran != null && BlockerProbe.SCRIPTS.any { prefix + it !in probe.requests }) {
+              break
             }
-          if (ran != null && BlockerProbe.AD !in probe.requests) return@withTimeoutOrNull
-          delay(250)
-        }
+            delay(250)
+          }
+        } != null
+      } finally {
+        withContext(NonCancellable + Dispatchers.IO) { probe.close() }
       }
-        ?: throw java.io.IOException(
-          "uBlock Origin and AdGuard did not start filtering. Close the page and try again."
-        )
-    } finally {
-      withContext(NonCancellable + Dispatchers.IO) { probe.close() }
     }
-  }
 
   data class Bundle(val file: String, val sha256: String, val version: String)
 
   companion object {
+    internal const val AD_PROBE_SCRIPT = "/ad/ad_common.js"
+
     val blockers =
       linkedMapOf(
         "uBlock0@raymondhill.net" to
@@ -255,14 +261,18 @@ private class BlockerProbe : AutoCloseable {
               } while (!header.isNullOrEmpty())
               val path = line.split(' ').getOrNull(1).orEmpty().substringBefore('?')
               requests += path
+              val prefix = path.removeSuffix(PAGE)
+              val page = path.endsWith(PAGE) && prefix.matches(ATTEMPT_PREFIX)
               val body =
-                if (path == PAGE) "<script src='$AD'></script><script>fetch('$CONTROL')</script>"
-                else "ok"
+                if (page) {
+                  SCRIPTS.joinToString("") { "<script src='$prefix$it'></script>" } +
+                    "<script>fetch('$prefix$CONTROL')</script>"
+                } else ""
               val bytes = body.toByteArray()
               socket
                 .getOutputStream()
                 .write(
-                  ("HTTP/1.1 200 OK\r\nContent-Type: ${if (path == PAGE) "text/html" else "application/javascript"}\r\n" +
+                  ("HTTP/1.1 200 OK\r\nContent-Type: ${if (page) "text/html" else "application/javascript"}\r\n" +
                       "Cache-Control: no-store\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n")
                     .toByteArray() + bytes
                 )
@@ -284,8 +294,9 @@ private class BlockerProbe : AutoCloseable {
 
   companion object {
     const val PAGE = "/castor-probe"
-    const val AD = "/ads/custom_ads.js"
     const val CONTROL = "/castor-probe-control"
+    val SCRIPTS = listOf(BrowserEngine.AD_PROBE_SCRIPT, "/common/ad.js", "/js/dfp.js")
+    private val ATTEMPT_PREFIX = Regex("/[0-9]+")
   }
 }
 
