@@ -42,7 +42,7 @@ func TestStreamFlushesThroughResponseWrappersAndStopsOnFlushFailure(t *testing.T
 			if err := s.respond(wrapped, sv); (err != nil) != fail {
 				t.Fatalf("flushing headers: %v", err)
 			}
-			complete := s.send(t.Context(), wrapped, httptest.NewRequest(http.MethodGet, "/", nil), sv, strings.NewReader("media"), 0)
+			complete := s.send(t.Context(), wrapped, httptest.NewRequest(http.MethodGet, "/", nil), sv, strings.NewReader("media"), 0, time.Now())
 			if complete == fail {
 				t.Fatalf("completed=%t despite flush failure=%t", complete, fail)
 			}

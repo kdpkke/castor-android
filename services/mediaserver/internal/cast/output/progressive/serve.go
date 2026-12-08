@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -15,13 +17,25 @@ import (
 )
 
 // disconnected records a client that stopped being written to: it left, or the cast ended.
-func disconnected(ctx context.Context, r *http.Request, err error, held int64) {
+func (s *Stream) disconnected(ctx context.Context, r *http.Request, err error, held int64, began time.Time, phase string) {
 	telemetry.StreamClientEnded(ctx, telemetry.OutcomeDisconnected)
-	slog.InfoContext(ctx, "stream client disconnected", "from", r.RemoteAddr, "bytes_sent", held, "error", err)
+	var netErr net.Error
+	slog.InfoContext(ctx, "stream client disconnected", "from", r.RemoteAddr, "bytes_sent", held,
+		"request_elapsed", time.Since(began), "phase", phase, "timeout", errors.As(err, &netErr) && netErr.Timeout(),
+		"write_budget", s.o.WriteDeadline, "request_cause", context.Cause(ctx), "error", err)
 }
 
 func (s *Stream) handleStream(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	began := time.Now()
+	if slog.Default().Enabled(ctx, slog.LevelDebug) {
+		names := make([]string, 0, len(r.Header))
+		for name := range r.Header {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		slog.DebugContext(ctx, "stream request header names", "from", r.RemoteAddr, "method", r.Method, "headers", names)
+	}
 
 	s.writeHeaders(w)
 	if r.Method == http.MethodHead {
@@ -61,10 +75,10 @@ func (s *Stream) handleStream(w http.ResponseWriter, r *http.Request) {
 	gen = tail.run.gen
 
 	if err := s.respond(w, sv); err != nil {
-		disconnected(ctx, r, err, sv.start)
+		s.disconnected(ctx, r, err, sv.start, began, "headers")
 		return
 	}
-	reachedEOF = s.send(ctx, w, r, sv, tail, gen)
+	reachedEOF = s.send(ctx, w, r, sv, tail, gen, began)
 }
 
 func (s *Stream) writeHeaders(w http.ResponseWriter) {
@@ -118,7 +132,7 @@ func (s *Stream) respond(w http.ResponseWriter, sv served) error {
 }
 
 // send credits the audience only while gen is the current run.
-func (s *Stream) send(ctx context.Context, w http.ResponseWriter, r *http.Request, sv served, tail io.Reader, gen int) (reachedEOF bool) {
+func (s *Stream) send(ctx context.Context, w http.ResponseWriter, r *http.Request, sv served, tail io.Reader, gen int, began time.Time) (reachedEOF bool) {
 	// remaining is how many bytes this response still owes, and -1 when it owes the rest of the stream.
 	remaining := int64(-1)
 	if sv.end >= 0 {
@@ -141,11 +155,11 @@ func (s *Stream) send(ctx context.Context, w http.ResponseWriter, r *http.Reques
 		n, readErr := tail.Read(want)
 		if n > 0 {
 			if _, err := w.Write(want[:n]); err != nil {
-				disconnected(ctx, r, err, sv.start+sent)
+				s.disconnected(ctx, r, err, sv.start+sent, began, "write")
 				return
 			}
 			if err := control.Flush(); err != nil {
-				disconnected(ctx, r, err, sv.start+sent)
+				s.disconnected(ctx, r, err, sv.start+sent, began, "flush")
 				return
 			}
 			sent += int64(n)
