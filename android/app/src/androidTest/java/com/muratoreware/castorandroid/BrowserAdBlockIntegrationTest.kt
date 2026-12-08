@@ -166,51 +166,58 @@ class BrowserAdBlockIntegrationTest {
       val extensions =
         withContext(Dispatchers.Main) { controller.list().await() }.associateBy { it.id }
       val requests = CopyOnWriteArrayList<String>()
+      // AdGuard can refresh its filter lists on first install. Several rules shared with uBlock
+      // keep this probe working when an individual rule is retired upstream.
+      val adScripts = listOf("/ad/ad_common.js", "/common/ad.js", "/js/dfp.js")
       MockWebServer().use { origin ->
         origin.dispatcher =
           object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
-              requests += request.path.orEmpty()
-              return MockResponse()
+              val path = request.path.orEmpty()
+              requests += path
+              val response = MockResponse().setHeader("Cache-Control", "no-store")
+              if (!path.endsWith("/page")) {
+                return response.setHeader("Content-Type", "application/javascript")
+              }
+              val prefix = path.removeSuffix("/page")
+              val scripts = adScripts.joinToString("") { "<script src='$prefix$it'></script>" }
+              return response
                 .setHeader("Content-Type", "text/html")
-                .setHeader("Cache-Control", "no-store")
-                .setBody(
-                  if (request.path == "/page")
-                    "<script src='/ads/custom_ads.js'></script><script>fetch('/control')</script>"
-                  else "ok"
-                )
+                .setBody("$scripts<script>fetch('$prefix/control')</script>")
             }
           }
         origin.start()
         // Only this local fixture uses a raw session. Production refuses loads with a blocker off.
-        suspend fun filtering(): List<String> {
+        var attempt = 0
+        suspend fun verifyFiltering(blocker: String) {
           // Re-enabling an event-page extension completes before its filter engine has warmed,
           // which can take tens of seconds on a CI emulator. Probe only local fixtures until
           // actual filtering is observable, like the app's startup check, rather than sleeping
           // for an assumed duration or treating the enabled flag as proof. Each attempt uses a
           // fresh session because Android may kill a content process under memory pressure.
-          withTimeout(90_000) {
+          val filtered = withTimeoutOrNull(90_000) {
             while (true) {
               requests.clear()
+              val prefix = "/${++attempt}"
               val session =
                 withContext(Dispatchers.Main) {
                   GeckoSession().also {
                     it.open(engine.runtime)
                     it.setActive(true)
-                    it.loadUri(origin.url("/page").toString())
+                    it.loadUri(origin.url("$prefix/page").toString())
                   }
                 }
               val ran =
                 try {
-                  withTimeoutOrNull(10_000) { while ("/control" !in requests) delay(100) }
+                  withTimeoutOrNull(10_000) { while ("$prefix/control" !in requests) delay(100) }
                 } finally {
-                  withContext(Dispatchers.Main) { session.close() }
+                  withContext(NonCancellable + Dispatchers.Main) { session.close() }
                 }
-              if (ran != null && "/ads/custom_ads.js" !in requests) break
+              if (ran != null && adScripts.any { "$prefix$it" !in requests }) break
               delay(250)
             }
           }
-          return requests.toList()
+          assertNotNull("$blocker did not block any probe script. Last requests: $requests", filtered)
         }
         // A fresh AdGuard installs its default filters after its first-run page; switching it off
         // before then leaves it without filters, which the app never does. Test AdGuard alone
@@ -221,8 +228,7 @@ class BrowserAdBlockIntegrationTest {
             controller.disable(other, WebExtensionController.EnableSource.APP).await()
           }
           try {
-            val seen = filtering()
-            assertFalse("$id must block on its own: $seen", "/ads/custom_ads.js" in seen)
+            verifyFiltering(id)
           } finally {
             withContext(Dispatchers.Main) {
               controller.enable(other, WebExtensionController.EnableSource.APP).await()
@@ -230,7 +236,7 @@ class BrowserAdBlockIntegrationTest {
           }
         }
         // Leave both blockers filtering again for the tests that follow.
-        filtering()
+        verifyFiltering("both blockers")
       }
     }
 
