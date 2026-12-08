@@ -115,8 +115,12 @@ class BrowserPresentationTest {
         object : Dispatcher() {
           override fun dispatch(request: RecordedRequest): MockResponse {
             when (request.requestUrl?.encodedPath) {
-              "/state" ->
-                state.set(org.json.JSONObject(request.requestUrl!!.queryParameter("value")!!))
+              "/state" -> {
+                val latest = org.json.JSONObject(request.requestUrl!!.queryParameter("value")!!)
+                state.updateAndGet { previous ->
+                  if (latest.getInt("revision") > previous.optInt("revision")) latest else previous
+                }
+              }
               "/clicked" -> clicks.incrementAndGet()
               else ->
                 return MockResponse()
@@ -129,12 +133,16 @@ class BrowserPresentationTest {
                 button{display:block;width:180px;margin-top:8px}</style>
                 <header><input id="name" aria-label="Fixture username"><button id="submit" onclick="fetch('/clicked')">Test button</button></header>
                 <div id="scroll"><main>Scrollable form fixture</main></div>
-                <script>const report=()=>fetch('/state?value='+encodeURIComponent(JSON.stringify({
+                <script>let revision=0; const report=()=>fetch('/state?value='+encodeURIComponent(JSON.stringify({
+                  revision:++revision,
                   x:document.querySelector('#scroll').scrollLeft,y:document.querySelector('#scroll').scrollTop,w:innerWidth,h:innerHeight,scale:devicePixelRatio*visualViewport.scale,text:document.querySelector('input').value,
                   focused:document.activeElement===document.querySelector('input')})));
                 document.querySelector('#scroll').addEventListener('scroll',report);addEventListener('resize',report);
+                new ResizeObserver(report).observe(document.documentElement);
                 document.querySelector('input').addEventListener('input',report);
                 document.querySelector('input').addEventListener('focus',report);
+                document.querySelector('input').addEventListener('blur',report);
+                report();
                 requestAnimationFrame(()=>requestAnimationFrame(report));</script>"""
                   )
             }
@@ -174,23 +182,30 @@ class BrowserPresentationTest {
         browserTouchGesture(location[0] + cssX * scale, location[1] + cssY * scale)
       }
       try {
-        withTimeout(10_000) {
+        val loaded = withTimeoutOrNull(10_000) {
           while (true) {
             compose.waitForIdle()
-            if (browser.page.value?.loading == false && state.get().optInt("w") > 0) break
+            if (browser.page.value?.loading == false) break
             delay(100)
           }
         }
+        assertNotNull("The browser must finish loading the form; page=${browser.page.value}", loaded)
+        // Gecko can report a zero viewport until Compose scrolls the browser into view.
         compose.onNodeWithTag("page-browser").performScrollTo()
+        val reported = withTimeoutOrNull(10_000) {
+          while (state.get().optInt("w") <= 0) delay(100)
+        }
+        assertNotNull("The loaded form must report its viewport; page=${browser.page.value} DOM=${state.get()}", reported)
         val origin = IntArray(2)
         val scale = state.get().getDouble("scale")
         val dx = (70 * scale).toInt()
         val dy = (28 * scale).toInt()
         waitForBrowserPixel(browser, origin, dx, dy, Color.rgb(178, 223, 219)).recycle()
         browserTouchGesture((origin[0] + dx).toFloat(), (origin[1] + dy).toFloat())
-        val keyboardOpened =
+        val inputReady =
           withTimeoutOrNull(10_000) {
-            while (!imeVisible()) delay(100)
+            // Android's insets and Gecko's asynchronous DOM report can arrive in either order.
+            while (!imeVisible() || !state.get().optBoolean("focused")) delay(100)
             true
           } == true
         java.io
@@ -202,10 +217,9 @@ class BrowserPresentationTest {
               .compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
           }
         assertTrue(
-          "Tapping the form must open the keyboard; browser=${visible()} DOM=${state.get()}",
-          keyboardOpened,
+          "Tapping the form must focus the input and open the keyboard; IME=${imeVisible()} browser=${visible()} DOM=${state.get()}",
+          inputReady,
         )
-        assertTrue("The web input must have focus", state.get().optBoolean("focused"))
         // Extraction can finish while the user is entering a login. Preserve interaction
         // through the real busy-to-retained-page layout change, with the IME still open.
         assertNotNull(withTimeout(40_000) { pending.await() }.exceptionOrNull())
@@ -806,7 +820,8 @@ class BrowserPresentationTest {
 internal fun browserTouchGesture(x: Float, y: Float, dx: Float = 0f, dy: Float = 0f) {
   val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
   val began = android.os.SystemClock.uptimeMillis()
-  val steps = if (dx == 0f && dy == 0f) listOf(0, 21) else (0..21).toList()
+  val tap = dx == 0f && dy == 0f
+  val steps = if (tap) listOf(0, 21) else (0..21).toList()
   for (step in steps) {
     val pointer =
       MotionEvent.PointerProperties().apply {
@@ -842,10 +857,11 @@ internal fun browserTouchGesture(x: Float, y: Float, dx: Float = 0f, dy: Float =
         0,
       )
     try {
-      assertTrue(automation.injectInputEvent(event, true))
+      // Avoid blocking on delivery of DOWN before sending UP for a tap on a busy emulator.
+      assertTrue(automation.injectInputEvent(event, !tap || step != 0))
     } finally {
       event.recycle()
     }
-    android.os.SystemClock.sleep(if (steps.size == 2) 40 else 16)
+    android.os.SystemClock.sleep(if (tap) 40 else 16)
   }
 }

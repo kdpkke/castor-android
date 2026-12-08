@@ -9,6 +9,8 @@ English one.
 - DLNA recovers when a TV refuses Play while switching streams after a seek.
 - Samsung DLNA receivers can request separate SRT subtitles. When requested subtitles are embedded in a file, Castor can keep the original Matroska file or carry the selected text tracks in a new Matroska stream.
 - Debug exports report the failed connection phase, playback retry, and subtitle delivery decision.
+- Audio timestamps stay in order when Castor switches encoders while streaming MPEG-TS.
+- The embedded browser can verify ad blocking even when a filter update removes one of its probe rules.
 
 ### Italiano
 
@@ -16,6 +18,8 @@ English one.
 - DLNA può recuperare quando la TV rifiuta Play durante il cambio di flusso dopo un salto.
 - I televisori Samsung via DLNA possono richiedere i sottotitoli SRT separati. Per le tracce interne, Castor può mantenere il file Matroska originale o trasferire le tracce testuali scelte in un nuovo flusso Matroska.
 - Il file di log indica la fase di connessione fallita, i tentativi di riproduzione e il percorso scelto per i sottotitoli.
+- I timestamp audio restano in ordine quando Castor cambia encoder durante uno stream MPEG-TS.
+- Il browser integrato riesce a verificare il blocco pubblicitario anche se un aggiornamento rimuove una delle regole usate per la verifica.
 
 ## 2.3.0 — 2026-11-25
 
