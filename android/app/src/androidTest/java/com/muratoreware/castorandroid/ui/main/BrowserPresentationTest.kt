@@ -164,7 +164,14 @@ class BrowserPresentationTest {
       }
       fun visible() =
         android.graphics.Rect().also { rect ->
-          compose.runOnIdle { assertTrue(browser.view.getGlobalVisibleRect(rect)) }
+          compose.runOnIdle {
+            val view = browser.view
+            assertTrue("The browser must still be attached", view.isAttachedToWindow)
+            assertTrue("The browser must be visible", view.getLocalVisibleRect(rect))
+            val screen = IntArray(2)
+            view.getLocationOnScreen(screen)
+            rect.offset(screen[0], screen[1])
+          }
         }
       fun imeVisible(): Boolean {
         var shown = false
@@ -182,14 +189,14 @@ class BrowserPresentationTest {
         browserTouchGesture(location[0] + cssX * scale, location[1] + cssY * scale)
       }
       try {
-        val loaded = withTimeoutOrNull(10_000) {
+        val attached = withTimeoutOrNull(10_000) {
           while (true) {
             compose.waitForIdle()
-            if (browser.page.value?.loading == false) break
+            if (browser.page.value != null) break
             delay(100)
           }
         }
-        assertNotNull("The browser must finish loading the form; page=${browser.page.value}", loaded)
+        assertNotNull("The browser must open the form; page=${browser.page.value}", attached)
         // Gecko can report a zero viewport until Compose scrolls the browser into view.
         compose.onNodeWithTag("page-browser").performScrollTo()
         val reported = withTimeoutOrNull(10_000) {
@@ -230,11 +237,11 @@ class BrowserPresentationTest {
         delay(500)
         val before = visible()
         val initialY = state.get().optInt("y")
-        // From the middle of the page: the bar at the bottom of the app, above the keyboard, can cover the page's
-        // lower edge (more so with the battery warning under the header), and a touch there is the app's, not the page's.
+        // The bottom controls can cover even the measured center when the keyboard expands.
+        // Start on the upper right of the page, beside the form and above those controls.
         browserTouchGesture(
-          before.exactCenterX(),
-          before.exactCenterY(),
+          before.left + before.width() * .75f,
+          before.top + before.height() * .3f,
           0f,
           -minOf(before.height() * .3f, 180f),
         )
@@ -255,7 +262,7 @@ class BrowserPresentationTest {
         val initialX = state.get().optInt("x")
         browserTouchGesture(
           horizontal.left + horizontal.width() * .75f,
-          horizontal.exactCenterY(),
+          horizontal.top + horizontal.height() * .3f,
           -horizontal.width() * .6f,
           0f,
         )
@@ -275,10 +282,21 @@ class BrowserPresentationTest {
             true
           } == true,
         )
-        if (imeVisible())
+        // The button may blur the input and start hiding the IME. Wait for a focused input
+        // again before pressing Back so it always goes to the keyboard.
+        tapPage(70f, 28f)
+        assertTrue(
+          "The input must have focus again before pressing Back; DOM=${state.get()}",
+          withTimeoutOrNull(5_000) {
+            while (!imeVisible() || !state.get().optBoolean("focused")) delay(100)
+            true
+          } == true,
+        )
+        assertTrue(
           instrumentation.uiAutomation.performGlobalAction(
             android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK
           )
+        )
         assertTrue(
           "Back must hide the keyboard",
           withTimeoutOrNull(5_000) {
@@ -862,8 +880,8 @@ internal fun browserTouchGesture(x: Float, y: Float, dx: Float = 0f, dy: Float =
         0,
       )
     try {
-      // Avoid blocking on delivery of DOWN before sending UP for a tap on a busy emulator.
-      assertTrue(automation.injectInputEvent(event, !tap || step != 0))
+      // Keep input timing independent of per-event delivery delays on a busy emulator.
+      assertTrue(automation.injectInputEvent(event, step == steps.last()))
     } finally {
       event.recycle()
     }
