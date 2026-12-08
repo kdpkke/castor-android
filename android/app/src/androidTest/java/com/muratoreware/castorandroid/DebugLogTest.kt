@@ -41,6 +41,7 @@ class DebugLogTest {
     // As the service hands on each line of the engine's output.
     Log.i(DebugLog.ENGINE_TAG, "engine $marker")
     DebugLog.engine("engine $marker")
+    Log.i(DeviceDiscovery.LOG_TAG, "chromecast announced $marker")
     Log.i("CastorTest", "app $marker")
 
     val deadline = System.currentTimeMillis() + 10_000
@@ -58,6 +59,7 @@ class DebugLogTest {
     // Lines logged before debug mode was turned on, in the same run of Castor, are kept too.
     assertTrue(text, text.contains("I CastorTest: before debug mode"))
     assertTrue(text, text.contains("I CastorTest: app $marker"))
+    assertTrue(text, text.contains("I ${DeviceDiscovery.LOG_TAG}: chromecast announced $marker"))
     // The engine's lines are written once, straight from its output.
     assertEquals(text, 1, Regex("I ${DebugLog.ENGINE_TAG}: engine $marker").findAll(text).count())
   }

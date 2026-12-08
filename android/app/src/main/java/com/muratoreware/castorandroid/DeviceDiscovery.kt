@@ -332,11 +332,31 @@ class DeviceDiscovery(private val context: Context) {
     }
   }
 
+  private val castAnnouncements = android.util.LruCache<String, String>(128)
+
   private suspend fun chromecasts(announced: SendChannel<String>? = null): List<Device> =
     services("_googlecast._tcp.", announced) { resolved, host ->
       val address = URI("http", null, host, resolved.port, null, null, null).rawAuthority
       val name = resolved.attributes["fn"]?.toString(Charsets.UTF_8) ?: resolved.serviceName
       val id = resolved.attributes["id"]?.toString(Charsets.UTF_8) ?: resolved.serviceName
+      val connectivity = context.getSystemService(ConnectivityManager::class.java)
+      val network = if (Build.VERSION.SDK_INT >= 34) resolved.network else null
+      val links = connectivity?.getLinkProperties(network ?: connectivity.activeNetwork)
+      val details =
+        JSONObject()
+          .put("device", name.take(120))
+          .put("address", address)
+          .put("interface", links?.interfaceName)
+          .put("port", resolved.port)
+          .put("family", if (':' in host) "IPv6" else "IPv4")
+          .put("model", resolved.attributes["md"]?.toString(Charsets.UTF_8)?.take(100))
+          .put("cast_version", resolved.attributes["ve"]?.toString(Charsets.UTF_8)?.take(24))
+          .put("capabilities", resolved.attributes["ca"]?.toString(Charsets.UTF_8)?.toIntOrNull())
+          .put("state", resolved.attributes["st"]?.toString(Charsets.UTF_8)?.toIntOrNull())
+          .toString()
+      if (castAnnouncements.put(id, details) != details) {
+        android.util.Log.i(LOG_TAG, "chromecast announced $details")
+      }
       Device.newBuilder()
         .setId(id)
         .setName(name)
@@ -441,6 +461,7 @@ class DeviceDiscovery(private val context: Context) {
       }
 
     // Unicast searches of announced hosts end within the 5 s a search has, which mDNS itself takes 4 s of.
+    internal const val LOG_TAG = "CastorDiscovery"
     internal const val ANNOUNCED_WINDOW_MS = 4_500L
 
     // Asks each announced host once, skipping those asked otherwise, until the window closes: a host announced too late

@@ -3,12 +3,14 @@ package chromecast
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/grandcat/zeroconf"
@@ -37,9 +39,31 @@ func discoverOn(ctx context.Context, iface lan.Interface) []device.Info {
 	for _, entry := range heard {
 		if info, ok := infoOnInterface(entry, iface); ok {
 			devices = append(devices, info)
+			logAnnouncement(ctx, entry, info, iface.Name)
 		}
 	}
 	return devices
+}
+
+// Only log a receiver again when its advertised details change on an interface.
+var announcedReceivers sync.Map
+
+func logAnnouncement(ctx context.Context, entry *zeroconf.ServiceEntry, info device.Info, iface string) {
+	txt := txtRecords(entry.Text)
+	fields := map[string]any{
+		"device": info.Name, "address": info.Address, "interface": iface, "port": entry.Port,
+		"ipv4": entry.AddrIPv4, "ipv6": entry.AddrIPv6, "txt": txt,
+	}
+	summary, err := json.Marshal(fields)
+	if err != nil {
+		return
+	}
+	key := [2]string{info.ID, iface}
+	if previous, loaded := announcedReceivers.Swap(key, string(summary)); loaded && previous == string(summary) {
+		return
+	}
+	slog.InfoContext(ctx, "chromecast announced", "device", info.Name, "address", info.Address, "interface", iface,
+		"port", entry.Port, "ipv4", entry.AddrIPv4, "ipv6", entry.AddrIPv6, "txt", txt)
 }
 
 // trafficOf is the IP families a resolver listens on for an interface: those it has an address in, as joining one it lacks fails.

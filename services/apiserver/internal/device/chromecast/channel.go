@@ -86,6 +86,7 @@ type channel struct {
 	heard atomic.Int64
 
 	gone      chan struct{}
+	readErr   error // Written by read before it closes gone.
 	closeConn func() error
 }
 
@@ -122,6 +123,10 @@ func (ch *channel) read() {
 	for {
 		msg, err := ch.receive()
 		if err != nil {
+			ch.readErr = err
+			if !errors.Is(err, net.ErrClosed) {
+				slog.Info("chromecast connection ended", "address", ch.conn.RemoteAddr(), "error", err)
+			}
 			return
 		}
 		ch.heard.Store(time.Now().UnixNano())
@@ -204,6 +209,9 @@ func (ch *channel) request(ctx context.Context, destination, namespace string, p
 	case body := <-reply:
 		return body, nil
 	case <-ch.gone:
+		if ch.readErr != nil {
+			return nil, fmt.Errorf("the chromecast closed the connection before answering: %w", ch.readErr)
+		}
 		return nil, errors.New("the chromecast closed the connection before answering")
 	case <-ctx.Done():
 		return nil, context.Cause(ctx)

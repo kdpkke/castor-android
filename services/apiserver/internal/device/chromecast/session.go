@@ -295,6 +295,7 @@ func (s *session) mediaReceiver(ctx context.Context) (string, error) {
 	if transport, ok := defaultMediaTransport(status); ok {
 		return transport, nil
 	}
+	slog.InfoContext(ctx, "launching chromecast media receiver", "device", s.name, "app_id", defaultMediaReceiver)
 	status, err = s.receiverStatus(ctx, &castmedia.LaunchRequest{Type: "LAUNCH", AppId: defaultMediaReceiver})
 	if err != nil {
 		return "", err
@@ -316,6 +317,29 @@ func (s *session) receiverStatus(ctx context.Context, payload castmedia.Payload)
 	}
 	if status.Type != "RECEIVER_STATUS" {
 		return status, fmt.Errorf("the chromecast answered %s", status.Type)
+	}
+	if slog.Default().Enabled(ctx, slog.LevelDebug) {
+		var report map[string]any
+		if json.Unmarshal(reply, &report) == nil {
+			// Keep the full set of fields while letting the log handler redact nested keys and URLs.
+			slog.DebugContext(ctx, "chromecast receiver status payload", "device", s.name, "json", report)
+		}
+	}
+	var input struct {
+		Status struct {
+			IsStandBy     *bool `json:"isStandBy"`
+			IsActiveInput *bool `json:"isActiveInput"`
+		} `json:"status"`
+	}
+	if json.Unmarshal(reply, &input) == nil {
+		attrs := []slog.Attr{slog.String("device", s.name), slog.Int("running_apps", len(status.Status.Applications))}
+		if input.Status.IsStandBy != nil {
+			attrs = append(attrs, slog.Bool("standby", *input.Status.IsStandBy))
+		}
+		if input.Status.IsActiveInput != nil {
+			attrs = append(attrs, slog.Bool("active_input", *input.Status.IsActiveInput))
+		}
+		slog.LogAttrs(ctx, slog.LevelInfo, "chromecast receiver status", attrs...)
 	}
 	return status, nil
 }
