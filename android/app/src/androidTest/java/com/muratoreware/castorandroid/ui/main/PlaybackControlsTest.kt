@@ -7,6 +7,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
@@ -16,6 +17,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import castor.v1.CastOuterClass.*
 import castor.v1.DeviceOuterClass.*
 import castor.v1.StreamOuterClass.Stream
+import com.muratoreware.castorandroid.R
 import com.muratoreware.castorandroid.theme.AppTheme
 import com.muratoreware.castorandroid.theme.CastorTheme
 import java.io.File
@@ -97,6 +99,42 @@ class PlaybackControlsTest {
     assertEquals(1, pauses.get())
   }
 
+  // The Gigaset has no pause of its own: Castor stops it, and resuming takes a few seconds. The screen says so in one line
+  // while it is paused, and keeps moving until the device plays again.
+  @Test
+  fun aDeviceWithNoPauseOfItsOwnSaysResumingTakesSecondsAndMovesUntilItPlays() {
+    val state = mutableStateOf(ready.copy(paused = true, pauseless = true))
+    val pauses = AtomicInteger()
+    compose.setContent {
+      CastorTheme { PlaybackControls(state.value, true, { pauses.incrementAndGet() }, {}, {}) }
+    }
+    val notice = compose.activity.getString(R.string.playback_pauseless)
+    val hint = compose.activity.getString(R.string.playback_hold_hint)
+    val moving = hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)
+    val pause = compose.onNodeWithTag("playback-pause")
+    compose.onNodeWithTag("playback-hint").assertTextEquals(notice)
+    pause.assertIsEnabled()
+    assertEquals(0, compose.onAllNodes(moving).fetchSemanticsNodes().size)
+
+    compose.runOnIdle { state.value = state.value.copy(changingPause = true) }
+    compose.onNodeWithTag("playback-hint").assertTextEquals(notice)
+    pause.assertIsNotEnabled()
+    compose.onNode(moving).assertExists()
+
+    compose.runOnIdle {
+      state.value = state.value.copy(changingPause = false, paused = false, resuming = true)
+    }
+    compose.onNodeWithTag("playback-hint").assertTextEquals(notice)
+    pause.assertIsNotEnabled()
+    compose.onNode(moving).assertExists()
+
+    compose.runOnIdle { state.value = state.value.copy(resuming = false) }
+    compose.onNodeWithTag("playback-hint").assertTextEquals(hint)
+    pause.assertIsEnabled().performClick()
+    assertEquals(1, pauses.get())
+    assertEquals(0, compose.onAllNodes(moving).fetchSemanticsNodes().size)
+  }
+
   @Test
   fun anErrorCancelsTheHeldGestureWithoutDisablingOtherControls() {
     val state = mutableStateOf(ready)
@@ -133,6 +171,52 @@ class PlaybackControlsTest {
     compose.onNodeWithTag("playback-forward").assertIsNotEnabled()
     compose.onNodeWithTag("playback-timeline").assertDoesNotExist()
     assertEquals(0, steps.get())
+  }
+
+  // Before the device took the cast, Castor is still reading a slow site: the screen says so and keeps moving,
+  // instead of waiting for controls that cannot come yet.
+  @Test
+  fun castorSaysItIsLoadingUntilTheDeviceTookTheCast() {
+    val model = MainScreenViewModel()
+    val speaker =
+      Cast.newBuilder()
+        .setId("loading-fixture")
+        .setDevice(
+          Device.newBuilder()
+            .setName("Kitchen speaker")
+            .setAddress("http://192.0.2.66:49152/description.xml")
+            .setType(DeviceType.DEVICE_TYPE_DLNA)
+        )
+        .setSource(
+          Source.newBuilder().setStream(Stream.newBuilder().setUrl("https://example.test/video.mp4"))
+        )
+    fun casting(status: CastingStatus.Builder) =
+      castingScreenState(
+        castId = "loading-fixture",
+        activeCast = speaker.setStatus(CastStatus.newBuilder().setCasting(status)).build(),
+        phase = CastPhase.Casting,
+      )
+    model.uiState.value = casting(CastingStatus.newBuilder().setAttempt(1))
+    compose.setContent { CastorTheme { MainScreen(model, null, "", {}) } }
+    val loading = compose.activity.getString(R.string.playback_loading)
+    val waiting = compose.activity.getString(R.string.playback_waiting)
+    val moving = hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)
+    compose.onNodeWithText(loading).assertExists()
+    compose.onNodeWithText(waiting).assertDoesNotExist()
+    val whileLoading = compose.onAllNodes(moving).fetchSemanticsNodes().size
+    assertTrue("nothing moves while Castor loads the video", whileLoading > 0)
+
+    compose.runOnIdle {
+      model.uiState.value =
+        casting(
+          CastingStatus.newBuilder()
+            .setAttempt(1)
+            .setHandover(Handover.newBuilder().setFidelity(Fidelity.FIDELITY_ORIGINAL_TRACKS))
+        )
+    }
+    compose.onNodeWithText(waiting).assertExists()
+    compose.onNodeWithText(loading).assertDoesNotExist()
+    assertEquals(whileLoading - 1, compose.onAllNodes(moving).fetchSemanticsNodes().size)
   }
 
   @Test

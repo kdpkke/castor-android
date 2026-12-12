@@ -99,6 +99,27 @@ class DeviceDiscoveryTest {
   }
 
   @Test
+  fun theEngineLookingForADeviceFoundLatelyIsAnsweredWithWhatWasFoundWithoutASearch() {
+    val tv =
+      Device.newBuilder()
+        .setId("uuid:00000000-0000-4000-8000-0000000000aa::urn:schemas-upnp-org:device:MediaRenderer:1")
+        .setName("Living room")
+        .setType(DeviceType.DEVICE_TYPE_DLNA)
+        .setAddress("http://192.0.2.20:1177/")
+        .build()
+    val found = listOf(tv)
+    val wanted = "dlna:${tv.id}"
+    val minute = 60_000L
+    assertEquals(found, DeviceDiscovery.foundLately(wanted, found, at = 0, now = 9 * minute))
+    // Past the ten minutes the engine itself trusts a device it saw, or for another device, a search runs.
+    assertNull(DeviceDiscovery.foundLately(wanted, found, at = 0, now = 10 * minute))
+    assertNull(DeviceDiscovery.foundLately("dlna:uuid:another", found, at = 0, now = minute))
+    // Every device, as it is now, is always searched for.
+    assertNull(DeviceDiscovery.foundLately("", found, at = 0, now = minute))
+    assertNull(DeviceDiscovery.foundLately(wanted, null, at = 0, now = minute))
+  }
+
+  @Test
   fun aSavedRendererIsCheckedByTheUdnInsideTheIdCastorSavedIt() {
     val usn = "uuid:00000000-0000-4000-8000-0000000000aa::urn:schemas-upnp-org:device:MediaRenderer:1"
     assertEquals("uuid:00000000-0000-4000-8000-0000000000aa", DeviceDiscovery.rendererUdn("dlna:$usn"))

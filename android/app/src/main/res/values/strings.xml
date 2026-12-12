@@ -142,7 +142,9 @@
     <string name="playback_pause">Pause video</string>
     <string name="playback_resume">Resume video</string>
     <string name="playback_waiting">Waiting for the TV’s playback controls…</string>
+    <string name="playback_loading">Loading the video before it starts on the TV. A slow site can take up to a minute.</string>
     <string name="playback_seeking">Moving to this point in the video…</string>
+    <string name="playback_pauseless">This device has no pause: resuming takes a few seconds</string>
     <string name="playback_seek_unavailable">Seeking is not available for this video.</string>
     <string name="playback_hold_hint">Hold either arrow to keep seeking.</string>
     <string name="playback_error">Playback control failed</string>
@@ -232,9 +234,15 @@
     <string name="debug_off">Off</string>
     <string name="debug_on">On</string>
     <string name="debug_on_detail">Castor writes what it does to a log file</string>
-    <string name="debug_log_file">Log file: %1$s</string>
+    <string name="debug_log_file">Log to share: %1$s</string>
+    <string name="debug_log_files">Castor writes a new log each time it opens and each time debug mode is turned on. It shares the latest one in which you cast or searched for a TV; the others stay in the same folder.</string>
     <string name="debug_log_privacy">The log includes your phone’s model and Android version, and the addresses of the pages, videos and TVs you use. Share it only with someone you trust.</string>
     <string name="debug_share">Share log</string>
+    <string name="debug_share_title">Share a log</string>
+    <string name="debug_share_question">Share this log, or choose another one in the folder where Castor keeps its logs?</string>
+    <string name="debug_share_latest">Share this log</string>
+    <string name="debug_share_pick">Choose a file</string>
+    <string name="debug_share_cancel">Cancel</string>
     <string name="notification_channel">Casting</string>
     <string name="notification_engine_running">Casting engine running on this phone</string>
     <string name="notification_casting_to">Casting to %1$s</string>

@@ -89,7 +89,7 @@ class CastorService : Service() {
       BrowserServer(
         browser,
         // A TV entered by hand has no identity to confirm, but its host is asked directly too.
-        { discovery.find(options) },
+        { wanted -> discovery.find(options, wanted) },
         scrapingToken,
         contentResolver,
       )
@@ -224,7 +224,10 @@ class CastorService : Service() {
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     when (val action = intent?.action) {
-      "STOP" -> stopByUser()
+      "STOP" -> {
+        android.util.Log.i(DebugLog.APP_TAG, "The user stopped Castor from its notification, with whatever it was casting")
+        stopByUser()
+      }
       null -> {}
       else -> media.command(action)
     }

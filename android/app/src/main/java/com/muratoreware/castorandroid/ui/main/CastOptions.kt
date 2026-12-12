@@ -133,6 +133,18 @@ class CastOptions(private val context: Context) {
     preferences.edit().putBoolean("debug-mode", on).apply()
   }
 
+  // The debug log to send, as other apps read it and where the user finds it: the last one that recorded a cast, a
+  // search for TVs or a crash. Remembered at once as Castor dies of a crash.
+  fun debugLogToSend(): Pair<String, String>? {
+    val uri = preferences.getString("debug-log-uri", null) ?: return null
+    return uri to (preferences.getString("debug-log-location", null) ?: return null)
+  }
+
+  fun debugLogToSend(uri: String, location: String, now: Boolean) {
+    val edit = preferences.edit().putString("debug-log-uri", uri).putString("debug-log-location", location)
+    if (now) edit.commit() else edit.apply()
+  }
+
   fun localizedContext(): Context =
     context.createConfigurationContext(
       Configuration(context.resources.configuration).apply {

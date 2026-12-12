@@ -139,6 +139,15 @@ class DesignEvidenceTest {
                   .setAddress("192.0.2.65")
                   .setType(DeviceType.DEVICE_TYPE_DLNA)
               )
+              // The device took the cast, so the fixture shows its controls rather than Castor loading.
+              .setStatus(
+                CastStatus.newBuilder()
+                  .setCasting(
+                    CastingStatus.newBuilder()
+                      .setAttempt(1)
+                      .setHandover(Handover.newBuilder().setFidelity(Fidelity.FIDELITY_CONVERTED))
+                  )
+              )
               .build(),
         )
     }

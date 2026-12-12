@@ -97,7 +97,7 @@ internal class CastMediaSession(
 
         override fun onSeekTo(pos: Long) = act { repository, controls -> repository.seek(controls.castId, pos.coerceAtLeast(0)) }
 
-        override fun onStop() = act { repository, controls -> repository.stop(controls.castId) }
+        override fun onStop() = act { repository, controls -> stopFromControls(repository, controls) }
 
         override fun onCustomAction(action: String, extras: android.os.Bundle?) {
           when (action) {
@@ -129,6 +129,11 @@ internal class CastMediaSession(
     publish(controls)
   }
 
+  private suspend fun stopFromControls(repository: DataRepository, controls: MediaControls) {
+    android.util.Log.i(DebugLog.APP_TAG, "The user stopped cast ${controls.castId} from the media controls")
+    repository.stop(controls.castId)
+  }
+
   /** A press from the notification of an older Android, which shows its actions instead of the session's. */
   fun command(action: String) {
     when (action) {
@@ -136,7 +141,7 @@ internal class CastMediaSession(
       ACTION_FORWARD -> step(MediaControls.STEP_MS)
       ACTION_TOGGLE ->
         act { repository, controls -> repository.pause(controls.castId, !controls.paused) }
-      ACTION_STOP -> act { repository, controls -> repository.stop(controls.castId) }
+      ACTION_STOP -> act { repository, controls -> stopFromControls(repository, controls) }
     }
   }
 

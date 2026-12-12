@@ -21,6 +21,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -41,6 +42,8 @@ internal fun PlaybackControls(
   togglePause: () -> Unit,
   seekBy: (Long) -> Unit,
   seekTo: (Long) -> Unit,
+  // loading is Castor still reading the video before it hands it to the device.
+  loading: Boolean = false,
 ) {
   val duration = state.durationMs?.takeIf { it > 0 }
   var draggedPosition by remember(duration) { mutableStateOf<Long?>(null) }
@@ -115,7 +118,7 @@ internal fun PlaybackControls(
           contentPadding = PaddingValues(0.dp),
           modifier = Modifier.size(if (compact) 64.dp else 72.dp).testTag("playback-pause"),
         ) {
-          if (state.changingPause) {
+          if (state.changingPause || state.resuming) {
             CircularProgressIndicator(
               Modifier.size(28.dp),
               strokeWidth = 2.dp,
@@ -143,9 +146,13 @@ internal fun PlaybackControls(
         }
       }
     }
+    // A device with no pause of its own is stopped for a pause, and resuming prepares the video again: said in one line.
+    val pauseless = state.pauseless && (state.paused || state.changingPause || state.resuming)
     Text(
       stringResource(
         when {
+          loading -> R.string.playback_loading
+          pauseless -> R.string.playback_pauseless
           !state.available -> R.string.playback_waiting
           state.seekTargetMs != null -> R.string.playback_seeking
           !state.canSeek || duration == null -> R.string.playback_seek_unavailable
@@ -154,6 +161,9 @@ internal fun PlaybackControls(
       ),
       style = MaterialTheme.typography.bodySmall,
       color = MaterialTheme.colorScheme.onSurfaceVariant,
+      maxLines = if (pauseless && !loading) 1 else Int.MAX_VALUE,
+      overflow = TextOverflow.Ellipsis,
+      modifier = Modifier.testTag("playback-hint"),
     )
   }
 }

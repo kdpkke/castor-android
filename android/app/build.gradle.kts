@@ -34,7 +34,7 @@ android {
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
-            versionNameSuffix = "-test.43"
+            versionNameSuffix = "-test.55"
             manifestPlaceholders["appLabel"] = "Castor (test)"
         }
         release {
@@ -56,7 +56,8 @@ android {
     buildFeatures {
       compose = true
       aidl = false
-      buildConfig = false
+      // The debug log names the build type it was written by.
+      buildConfig = true
       shaders = false
     }
 

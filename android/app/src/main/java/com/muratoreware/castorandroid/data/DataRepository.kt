@@ -88,6 +88,10 @@ data class PlaybackObservation(
   val paused: Boolean,
   val canPause: Boolean,
   val canSeek: Boolean,
+  // pauseless is a device with no pause of its own: the engine stops it, and resuming prepares the video again.
+  val pauseless: Boolean = false,
+  // resuming is the engine preparing the video again to resume a pauseless device, until the device plays it.
+  val resuming: Boolean = false,
 )
 
 internal fun observation(status: CastStatus): PlaybackObservation {
@@ -99,5 +103,7 @@ internal fun observation(status: CastStatus): PlaybackObservation {
     paused = head?.paused == true,
     canPause = head != null,
     canSeek = head?.hasDuration() == true,
+    pauseless = head?.pauseless == true,
+    resuming = head?.resuming == true,
   )
 }

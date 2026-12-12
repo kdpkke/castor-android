@@ -5,7 +5,10 @@ import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.After
+import android.net.Uri
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -30,8 +33,11 @@ class DebugLogTest {
   private fun log(): String {
     val uri = DebugLog.uri(context)
     assertNotNull("No debug log was written", uri)
-    return context.contentResolver.openInputStream(uri!!)!!.use { it.readBytes().decodeToString() }
+    return read(uri!!)
   }
+
+  private fun read(uri: Uri): String =
+    context.contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() }
 
   @Test
   fun keepsThePhoneCastorsLinesAndTheEngineInAFileTheUserCanFind() {
@@ -65,16 +71,38 @@ class DebugLogTest {
   }
 
   @Test
-  fun turningItOnAgainStartsANewFileAndTurningItOffKeepsIt() {
+  fun turningItOnAgainStartsANewFileAndKeepsTheOldOne() {
     DebugLog.enable(context, true)
     DebugLog.engine("old line")
+    val first = DebugLog.uri(context)!!
     DebugLog.enable(context, false)
     DebugLog.engine("written while off")
-    assertTrue(log().contains("old line"))
-    assertTrue(!log().contains("written while off"))
+    assertTrue(read(first).contains("old line"))
+    assertFalse(read(first).contains("written while off"))
 
     DebugLog.enable(context, true)
-    assertTrue(!log().contains("old line"))
+    // A cast in the new file makes it the log to send.
+    DebugLog.engine("new line")
+    val second = DebugLog.uri(context)!!
+    assertNotEquals("Turning debug mode on again kept writing the same file", first, second)
+    assertFalse(read(second).contains("old line"))
+    // The earlier file stays, for the user to pick and send.
+    assertTrue(read(first).contains("old line"))
     assertNotNull(DebugLog.share(context))
+  }
+
+  @Test
+  fun eachLogSaysInItsNameAndFirstLineWhichCastorWroteIt() {
+    DebugLog.enable(context, true)
+    val app = context.packageManager.getPackageInfo(context.packageName, 0)
+    val text = log()
+    val heading = text.lines().dropWhile { !it.startsWith("=====") }.drop(1).first()
+    assertEquals(
+      text,
+      "castor-android: ${app.versionName} (versionCode ${app.longVersionCode}), ${BuildConfig.BUILD_TYPE} build, ${context.packageName}",
+      heading,
+    )
+    val name = DebugLog.location(context)!!.substringAfterLast('/')
+    assertTrue(name, name.startsWith("castor-debug-${app.versionName}-"))
   }
 }

@@ -16,7 +16,8 @@ import org.json.JSONObject
 // Authenticated RPC opens pages; captured-playlist capabilities can renew their own page.
 class BrowserServer(
   private val resolver: BrowserResolver,
-  private val discovery: suspend () -> List<castor.v1.DeviceOuterClass.Device>,
+  // The devices found, given the one the engine looks for, or an empty id for every device.
+  private val discovery: suspend (String) -> List<castor.v1.DeviceOuterClass.Device>,
   private val token: String,
   content: android.content.ContentResolver? = null,
 ) : AutoCloseable {
@@ -138,9 +139,9 @@ class BrowserServer(
       try {
         val response =
           if (discover) {
-            castor.v1.DeviceOuterClass.ListDevicesRequest.parseFrom(bytes)
+            val wanted = castor.v1.DeviceOuterClass.ListDevicesRequest.parseFrom(bytes).deviceId
             castor.v1.DeviceOuterClass.ListDevicesResponse.newBuilder()
-              .addAllDevices(discovery())
+              .addAllDevices(discovery(wanted))
               .build()
           } else
             withTimeout(60_000) {

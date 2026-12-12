@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import com.muratoreware.castorandroid.data.Rpc
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -49,6 +50,7 @@ internal object EngineHost : EngineDemand {
     EngineLifecycle(
       start = { generation -> main.post { launch(generation) } },
       stop = { generation ->
+        Log.i(DebugLog.APP_TAG, "Stopping the casting engine (run $generation): nothing has needed it for a while")
         // From here the engine is going: new work waits for the next one.
         endpoint.value = null
         main.post { service?.takeIf { it.generation == generation }?.shutdown() }
@@ -66,6 +68,7 @@ internal object EngineHost : EngineDemand {
 
   // Runs on the main thread. A service that cannot start is reported and does not count as started.
   private fun launch(generation: Int) {
+    Log.i(DebugLog.APP_TAG, "Starting the casting engine (run $generation)")
     val context = context
     if (context == null) {
       failure.value = "Castor cannot start its engine before the app is open."
@@ -108,6 +111,12 @@ internal object EngineHost : EngineDemand {
   }
 
   internal fun stopped(service: CastorService, failure: String?, restart: Boolean) {
+    Log.i(
+      DebugLog.APP_TAG,
+      "The casting engine (run ${service.generation}) stopped" +
+        (failure?.let { " on a failure: $it" } ?: "") +
+        if (restart) "; work still waiting starts it again" else "",
+    )
     if (this.service === service) {
       this.service = null
       endpoint.value = null
@@ -120,6 +129,7 @@ internal object EngineHost : EngineDemand {
 
   // The user asked for the engine to stop, with whatever it is casting.
   fun stopNow() {
+    Log.i(DebugLog.APP_TAG, "The user closed Castor from the app, with whatever it was casting")
     main.post { service?.stopByUser() }
   }
 }

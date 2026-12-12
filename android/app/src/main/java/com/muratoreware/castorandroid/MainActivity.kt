@@ -49,6 +49,7 @@ class MainActivity : ComponentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    DebugLog.begin(applicationContext)
     model = ViewModelProvider(this)[MainScreenViewModel::class.java]
     EngineHost.attach(applicationContext)
     model.demand(EngineHost)

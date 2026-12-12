@@ -1,5 +1,6 @@
 package com.muratoreware.castorandroid.ui.main
 
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import castor.v1.CastOuterClass.*
@@ -10,6 +11,7 @@ import castor.v1.StreamOuterClass.Stream
 import com.connectrpc.Code
 import com.connectrpc.ConnectException
 import com.muratoreware.castorandroid.BrowserResolver
+import com.muratoreware.castorandroid.DebugLog
 import com.muratoreware.castorandroid.EngineDemand
 import com.muratoreware.castorandroid.LocalVideo
 import com.muratoreware.castorandroid.LocalVideos
@@ -136,9 +138,12 @@ data class PlaybackUiState(
   val changingPause: Boolean = false,
   val seekTargetMs: Long? = null,
   val error: String? = null,
+  // pauseless is a device with no pause of its own, and resuming the engine preparing the video again to resume it.
+  val pauseless: Boolean = false,
+  val resuming: Boolean = false,
 ) {
   val canTogglePause: Boolean
-    get() = available && canPause && !changingPause && seekTargetMs == null
+    get() = available && canPause && !changingPause && !resuming && seekTargetMs == null
 }
 
 class MainScreenViewModel : ViewModel() {
@@ -771,7 +776,15 @@ class MainScreenViewModel : ViewModel() {
   fun stop() {
     val id = uiState.value.castId ?: return
     val work = jobs.getOrPut(id) { SessionJobs() }
-    if (session(id)?.stopping != false) return
+    val stopped = session(id) ?: return
+    if (stopped.stopping) return
+    Log.i(
+      DebugLog.APP_TAG,
+      "The user stopped cast $id in phase ${stopped.phase}" +
+        if (stopped.phase == CastPhase.Casting && !stopped.cast.status.casting.hasHandover())
+          ", before the device took it"
+        else "",
+    )
     cancelPlaybackControls(id)
     update(id) { it.copy(stopping = true) }
     work.stop = viewModelScope.launch {
@@ -823,6 +836,11 @@ class MainScreenViewModel : ViewModel() {
     val data = repository ?: return
     val current = session(id) ?: return
     if (current.stopping || current.restarting) return
+    Log.i(
+      DebugLog.APP_TAG,
+      if (preferences == null) "The user restarted cast $id"
+      else "The user changed the settings of cast $id, which restarts it",
+    )
     val work = jobs.getOrPut(id) { SessionJobs() }
     cancelPlaybackControls(id)
     update(id) { it.copy(restarting = true, error = null, playback = PlaybackUiState()) }
@@ -954,6 +972,8 @@ class MainScreenViewModel : ViewModel() {
             canPause = remote.canPause,
             canSeek = remote.canSeek,
             available = remote.positionMs != null,
+            pauseless = remote.pauseless,
+            resuming = remote.resuming,
           )
       )
     }

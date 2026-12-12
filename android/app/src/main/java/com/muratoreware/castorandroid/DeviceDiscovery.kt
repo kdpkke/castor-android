@@ -52,14 +52,24 @@ class DeviceDiscovery(private val context: Context) {
   // OEMs use. Each is resolved by name only, never by enumerating every interface.
   private val likelyHotspotNames = listOf("ap0", "swlan0", "softap0", "wlan1")
 
-  // The search the engine asks for: the saved TV and the host last typed are asked directly too.
-  suspend fun find(options: CastOptions): List<Device> =
-    find(
+  // The search the engine asks for: the saved TV and the host last typed are asked directly too. The engine starts
+  // for a cast and looks for its TV, which the app's own search has usually just found: a device found in the last
+  // ten minutes is answered with what was found then, as the engine itself trusts a device it saw that long. The
+  // engine asks for every device, and so searches, once that device does not answer there.
+  suspend fun find(options: CastOptions, wanted: String = ""): List<Device> {
+    val last = lastSearch
+    val now = android.os.SystemClock.elapsedRealtime()
+    foundLately(wanted, last?.found, last?.at ?: 0, now)?.let { found ->
+      android.util.Log.i(LOG_TAG, "The engine looks for $wanted, found ${(now - last!!.at) / 1000} s ago: no search")
+      return found
+    }
+    return find(
       options.television()?.let {
         Device.newBuilder().setId(it.id).setName(it.name).setAddress(it.address).setType(it.type).build()
       },
       options.searchedHost(),
     )
+  }
 
   // The same search run by the app itself, so that finding a TV never starts the engine. Its devices are listed
   // as the engine lists them, so a TV found here is the one the engine casts to, and it is given the time the
@@ -72,9 +82,19 @@ class DeviceDiscovery(private val context: Context) {
         ?.createMulticastLock("castor-search")
         ?.apply { setReferenceCounted(false) }
     lock?.acquire()
+    val started = android.os.SystemClock.elapsedRealtime()
     try {
-      return withTimeoutOrNull(5_000) { listed(find(options)) }
-        ?: throw java.io.IOException("The search for TVs took too long.")
+      val found = withTimeoutOrNull(5_000) { listed(find(options)) }
+      val after = android.os.SystemClock.elapsedRealtime() - started
+      if (found == null) {
+        android.util.Log.i(LOG_TAG, "The search for TVs took too long: stopped after $after ms")
+        throw java.io.IOException("The search for TVs took too long.")
+      }
+      android.util.Log.i(
+        LOG_TAG,
+        "The search for TVs found ${found.size} after $after ms: " + found.joinToString { "${it.type.name.removePrefix("DEVICE_TYPE_")} ${it.name.take(60)} ${it.address}" },
+      )
+      return found
     } finally {
       lock?.release()
     }
@@ -84,11 +104,20 @@ class DeviceDiscovery(private val context: Context) {
   // multicast, a hotspot that just stopped) neither hides receivers found on the others nor the
   // Chromecasts. The search fails only when nothing was found and some route failed.
   suspend fun find(remembered: Device? = null, typed: String? = null): List<Device> = coroutineScope {
+    val started = android.os.SystemClock.elapsedRealtime()
+    // Each way of searching says what it found and when, so a debug log shows which one missed a TV.
+    fun <T : List<Device>> ended(way: String, result: Result<T>): Result<T> {
+      val after = android.os.SystemClock.elapsedRealtime() - started
+      result
+        .onSuccess { android.util.Log.d(LOG_TAG, "search by $way found ${it.size} after $after ms") }
+        .onFailure { android.util.Log.d(LOG_TAG, "search by $way failed after $after ms: $it") }
+      return result
+    }
     // Hosts mDNS announces, as each one resolves, to be asked for a DLNA renderer by unicast.
     val announced = Channel<String>(Channel.UNLIMITED)
-    val cast = async { attempt { chromecasts(announced) } }
-    val airplay = async { attempt { airPlays(announced) } }
-    val fcast = async { attempt { fCasts(announced) } }
+    val cast = async { ended("Chromecast mDNS", attempt { chromecasts(announced) }) }
+    val airplay = async { ended("AirPlay mDNS", attempt { airPlays(announced) }) }
+    val fcast = async { ended("FCast mDNS", attempt { fCasts(announced) }) }
     launch {
       listOf(cast, airplay, fcast).awaitAll()
       announced.close()
@@ -97,7 +126,7 @@ class DeviceDiscovery(private val context: Context) {
     // Some TVs' Wi-Fi drops multicast while they answer directly: ask the saved and typed hosts too.
     val hosts = listOfNotNull(remembered?.address?.let(::receiverHost), typed?.let(::receiverHost)).distinct()
     val direct =
-      async(Dispatchers.IO) { hosts.map { async { attempt { direct(it, remembered) } } }.awaitAll() }
+      async(Dispatchers.IO) { hosts.map { async { ended("asking $it", attempt { direct(it, remembered) }) } }.awaitAll() }
     // A TV found as Chromecast, AirPlay or FCast is asked for its DLNA renderer too, as soon as mDNS resolves it:
     // its Wi-Fi may drop the SSDP multicast while it answers a search sent to it alone.
     val renderers =
@@ -106,7 +135,7 @@ class DeviceDiscovery(private val context: Context) {
           android.os.SystemClock.elapsedRealtime()
         }) {
           ssdpAt(InetAddress.getByName(it))
-        }
+        }.let { ended("asking announced hosts", it) }
       }
     val ssdp =
       async(Dispatchers.IO) {
@@ -114,13 +143,14 @@ class DeviceDiscovery(private val context: Context) {
         // phone
         // can share a hotspot while staying on home Wi-Fi: search the route and each hotspot.
         val routes = listOf<NetworkInterface?>(null) + hotspotInterfaces()
-        routes.map { async { attempt { ssdp(it) } } }.awaitAll()
+        routes.map { async { ended("SSDP on ${it?.name ?: "the default route"}", attempt { ssdp(it) }) } }.awaitAll()
       }
     val results = ssdp.await() + cast.await() + airplay.await() + fcast.await() + direct.await() + renderers.await()
     val found =
       (results.flatMap { it.getOrNull().orEmpty() } + listOfNotNull(known.await()))
         .distinctBy { "${it.type}:${it.id}" }
     if (found.isEmpty()) results.firstNotNullOfOrNull { it.exceptionOrNull() }?.let { throw it }
+    lastSearch = Search(android.os.SystemClock.elapsedRealtime(), found)
     found
   }
 
@@ -292,6 +322,7 @@ class DeviceDiscovery(private val context: Context) {
   }
 
   private fun describe(id: String, location: String, family: DeviceType, udn: String? = null): Device? {
+    val started = android.os.SystemClock.elapsedRealtime()
     try {
       val connection = URL(location).openConnection() as HttpURLConnection
       connection.connectTimeout = 500
@@ -325,11 +356,18 @@ class DeviceDiscovery(private val context: Context) {
         .setType(family)
         .setAddress(location)
         .build()
-    } catch (_: java.io.IOException) {
+    } catch (failure: java.io.IOException) {
+      unread(location, started, failure)
       return null
-    } catch (_: org.xmlpull.v1.XmlPullParserException) {
+    } catch (failure: org.xmlpull.v1.XmlPullParserException) {
+      unread(location, started, failure)
       return null
     }
+  }
+
+  private fun unread(location: String, started: Long, failure: Exception) {
+    val after = android.os.SystemClock.elapsedRealtime() - started
+    android.util.Log.d(LOG_TAG, "the description at ${receiverHost(location) ?: "?"} was not read after $after ms: $failure")
   }
 
   private val castAnnouncements = android.util.LruCache<String, String>(128)
@@ -494,6 +532,19 @@ class DeviceDiscovery(private val context: Context) {
 
     // A unicast search waits this long for its answer; a host announced with less time left is not asked.
     private const val UNICAST_ANSWER_MS = 1_500L
+
+    // What a search found at `at`, when it holds the device the engine looks for and is recent enough to stand for a
+    // new search; null when a search must run.
+    internal fun foundLately(wanted: String, found: List<Device>?, at: Long, now: Long): List<Device>? =
+      found?.takeIf { wanted.isNotEmpty() && now - at < FOUND_LATELY_MS && listed(it).any { device -> device.id == wanted } }
+
+    // As long as the engine trusts a device it saw (its seenDeviceTTL).
+    private const val FOUND_LATELY_MS = 10 * 60_000L
+
+    // The last search that ended, the app's or the engine's, in this run of Castor: the app and its engine share it.
+    private class Search(val at: Long, val found: List<Device>)
+
+    @Volatile private var lastSearch: Search? = null
 
     // What a search found as the engine lists it (its ExternalDiscovery, Directory.discover and Info.Public): a
     // device of a type the engine casts to, with an id and an address; its id is the type's name, a colon and the

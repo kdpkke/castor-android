@@ -121,16 +121,20 @@ internal fun AppThemePicker(selected: AppTheme, dismiss: () -> Unit, select: (Ap
   }
 }
 
-// Debug mode: turning it on and off, where the log is, and sharing it.
+// Debug mode: turning it on and off, where the latest log is, and sharing it or another one.
 @Composable
 internal fun DebugModeSheet(
   on: Boolean,
-  // Where the log is; null while there is none.
+  // Where the latest log is; null while there is none.
   location: String?,
   dismiss: () -> Unit,
   select: (Boolean) -> Unit,
+  // Shares the latest log.
   share: () -> Unit,
+  // Opens the system's file browser where the logs are; null where it cannot show them.
+  browse: (() -> Unit)?,
 ) {
+  var choosing by rememberSaveable { mutableStateOf(false) }
   GlassSheet(dismiss) {
     Column(
       Modifier.fillMaxWidth()
@@ -169,10 +173,63 @@ internal fun DebugModeSheet(
       )
       if (location != null) {
         Text(stringResource(R.string.debug_log_file, location), style = MaterialTheme.typography.bodyMedium)
-        GlassButton(onClick = share, prominent = true, modifier = Modifier.fillMaxWidth()) {
+        Text(
+          stringResource(R.string.debug_log_files),
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        GlassButton(
+          onClick = { if (browse != null) choosing = true else share() },
+          prominent = true,
+          modifier = Modifier.fillMaxWidth().testTag("debug-share"),
+        ) {
           Text(stringResource(R.string.debug_share))
         }
       }
+    }
+  }
+  if (choosing && location != null && browse != null)
+    DebugShareDialog(
+      latest = location.substringAfterLast('/'),
+      dismiss = { choosing = false },
+      share = {
+        choosing = false
+        share()
+      },
+      pick = {
+        choosing = false
+        browse()
+      },
+    )
+}
+
+// Which log to share: the latest, or one the user picks where Castor keeps them.
+@Composable
+private fun DebugShareDialog(latest: String, dismiss: () -> Unit, share: () -> Unit, pick: () -> Unit) {
+  GlassDialog(dismiss) {
+    Text(
+      stringResource(R.string.debug_share_title),
+      style = MaterialTheme.typography.headlineSmall,
+      modifier = Modifier.semantics { heading() },
+    )
+    Text(
+      stringResource(R.string.debug_share_question),
+      style = MaterialTheme.typography.bodyMedium,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    GlassButton(
+      prominent = true,
+      onClick = share,
+      modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("debug-share-latest"),
+    ) {
+      Text(stringResource(R.string.debug_share_latest))
+    }
+    Text(latest, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    GlassButton(onClick = pick, modifier = Modifier.fillMaxWidth().testTag("debug-share-pick")) {
+      Text(stringResource(R.string.debug_share_pick))
+    }
+    GlassButton(onClick = dismiss, modifier = Modifier.fillMaxWidth()) {
+      Text(stringResource(R.string.debug_share_cancel))
     }
   }
 }

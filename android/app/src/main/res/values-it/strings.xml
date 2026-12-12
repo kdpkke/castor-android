@@ -142,7 +142,9 @@
     <string name="playback_pause">Metti in pausa il video</string>
     <string name="playback_resume">Riprendi il video</string>
     <string name="playback_waiting">Attendo i controlli di riproduzione della TV…</string>
+    <string name="playback_loading">Carico il video prima di avviarlo sulla TV. Con un sito lento può servire fino a un minuto.</string>
     <string name="playback_seeking">Spostamento nel video…</string>
+    <string name="playback_pauseless">Il dispositivo non ha la pausa: ripresa in qualche secondo</string>
     <string name="playback_seek_unavailable">Lo spostamento non è disponibile per questo video.</string>
     <string name="playback_hold_hint">Tieni premuta una freccia per continuare a spostarti.</string>
     <string name="playback_error">Comando di riproduzione non riuscito</string>
@@ -232,9 +234,15 @@
     <string name="debug_off">Disattivata</string>
     <string name="debug_on">Attivata</string>
     <string name="debug_on_detail">Castor scrive in un file di log quello che fa</string>
-    <string name="debug_log_file">File di log: %1$s</string>
+    <string name="debug_log_file">Log da condividere: %1$s</string>
+    <string name="debug_log_files">Castor scrive un nuovo log a ogni apertura e ogni volta che attivi la modalità debug. Condivide l’ultimo in cui hai trasmesso o cercato una TV; gli altri restano nella stessa cartella.</string>
     <string name="debug_log_privacy">Il log contiene il modello del telefono, la versione di Android e gli indirizzi delle pagine, dei video e delle TV che usi. Condividilo solo con persone di cui ti fidi.</string>
     <string name="debug_share">Condividi log</string>
+    <string name="debug_share_title">Condividi un log</string>
+    <string name="debug_share_question">Vuoi condividere questo log o sceglierne un altro dalla cartella in cui Castor salva i log?</string>
+    <string name="debug_share_latest">Condividi questo log</string>
+    <string name="debug_share_pick">Scegli un file</string>
+    <string name="debug_share_cancel">Annulla</string>
     <string name="notification_channel">Trasmissione</string>
     <string name="notification_engine_running">Motore di trasmissione attivo su questo telefono</string>
     <string name="notification_casting_to">In trasmissione su %1$s</string>

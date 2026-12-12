@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.Intent
 import android.util.Log
 import androidx.core.net.toUri
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
@@ -47,6 +48,7 @@ import castor.v1.StreamOuterClass.Delivery
 import com.muratoreware.castorandroid.AppUpdates
 import com.muratoreware.castorandroid.BrowserResolver
 import com.muratoreware.castorandroid.DebugLog
+import com.muratoreware.castorandroid.OpenLog
 import com.muratoreware.castorandroid.R
 import com.muratoreware.castorandroid.theme.*
 import kotlinx.coroutines.Dispatchers
@@ -173,7 +175,18 @@ fun MainScreen(
         }
         ?.name
       ?: receiver.name
-  val tvMissing = tv != null && !tv.manual && searched && found == null
+  // One search can miss a TV that is there: Wi-Fi drops multicast, and a TV saving power answers late. The TV the
+  // user chose is searched for once more before Castor says it is not on this network.
+  val missedOnce = tv != null && !tv.manual && searched && found == null
+  var searchedAgain by remember(tv?.id, tv?.address) { mutableStateOf(false) }
+  LaunchedEffect(missedOnce) {
+    if (missedOnce && !searchedAgain && state.ready) {
+      searchedAgain = true
+      Log.i(DebugLog.APP_TAG, "The chosen TV was not found by the search: searching once more")
+      viewModel.discover(restart = true)
+    }
+  }
+  val tvMissing = missedOnce && searchedAgain
   // Receivers saved before identities only have an address that may be stale: wait for a search. A choice anchored
   // to its TV's identity waits too: its own id proves nothing until that TV is found.
   val tvUnconfirmed =
@@ -470,6 +483,11 @@ fun MainScreen(
                 if (browserPage != null) browser?.dismissPage()
                 else pageUrl?.let { scope.launch { browser?.showPage(it) } }
               },
+              // Until the device took the cast, Castor is still reading the video: a slow site takes a while.
+              loading =
+                state.phase == CastPhase.Casting &&
+                  active?.status?.casting?.hasHandover() != true &&
+                  !state.playback.available,
             )
             if ((active?.status?.casting?.automaticRestarts ?: 0) > 0) {
               Text(
@@ -638,6 +656,7 @@ fun MainScreen(
               if (tv == null) R.string.choose_tv else R.string.change_tv,
             ) {
               sheet = "tv"
+              DebugLog.searched()
               if (state.ready) viewModel.discover()
             }
             ActionRow(
@@ -800,6 +819,11 @@ fun MainScreen(
   if (sheet == "debug") {
     val app = context.applicationContext
     LaunchedEffect(Unit) { debugLog = withContext(Dispatchers.IO) { DebugLog.location(app) } }
+    val logs = remember { DebugLog.folder(app) }
+    val pickLog =
+      rememberLauncherForActivityResult(remember { OpenLog(logs) }) { picked ->
+        picked?.let { context.startActivity(DebugLog.send(it)) }
+      }
     DebugModeSheet(
       debugMode,
       debugLog,
@@ -821,6 +845,7 @@ fun MainScreen(
           withContext(Dispatchers.IO) { DebugLog.share(app) }?.let(context::startActivity)
         }
       },
+      browse = logs?.let { { pickLog.launch(arrayOf("text/plain")) } },
     )
   }
   if (sheet == "tv")
@@ -829,6 +854,7 @@ fun MainScreen(
       tv,
       { sheet = null },
       { host ->
+        DebugLog.searched()
         host?.let(options::searchedHost)
         viewModel.discover(restart = host != null)
       },
@@ -1068,6 +1094,7 @@ private fun ActiveCast(
   openSettings: (() -> Unit)?,
   pageShown: Boolean? = null,
   togglePage: () -> Unit = {},
+  loading: Boolean = false,
 ) {
   val (title, help) =
     when (phase) {
@@ -1137,11 +1164,11 @@ private fun ActiveCast(
         }
         if (phase == CastPhase.Casting) {
           HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-          PlaybackControls(playback, controlsEnabled, togglePause, seekBy, seekTo)
+          PlaybackControls(playback, controlsEnabled, togglePause, seekBy, seekTo, loading)
         }
       }
     }
-    if (phase != CastPhase.Casting && phase != CastPhase.Failed)
+    if ((phase != CastPhase.Casting && phase != CastPhase.Failed) || loading)
       LinearProgressIndicator(Modifier.fillMaxWidth())
   }
 }

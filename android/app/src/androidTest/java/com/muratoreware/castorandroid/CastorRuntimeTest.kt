@@ -141,6 +141,16 @@ class CastorRuntimeTest {
   fun extensionlessDownloadStartsCastingBeforeTheOriginFinishes() =
     castFixture(false, download = true)
 
+  @Test
+  fun aReceiverWithoutPauseIsStoppedWhereItPlaysAndResumedFromThere() =
+    castFixture(false, pauseless = true)
+
+  // The Gigaset's seeks of ten seconds each took six: every one read the source again. Within what the read holds,
+  // the engine makes the speaker's stream again from there and hands it over at once.
+  @Test
+  fun aSpeakerMovedWithinWhatTheReadHoldsIsHandedTheStreamFromThereAtOnce() =
+    castFixture(false, speaker = true)
+
   private fun castFixture(
     pixels: Boolean,
     nativeQuality: Boolean = false,
@@ -152,6 +162,8 @@ class CastorRuntimeTest {
     stalledLive: Boolean = false,
     playerPrepared: Boolean = false,
     quality: String = "90",
+    pauseless: Boolean = false,
+    speaker: Boolean = false,
   ) = runBlocking {
     grantPermissions()
     ActivityScenario.launch(MainActivity::class.java).use { activity ->
@@ -254,6 +266,10 @@ class CastorRuntimeTest {
         // a live stream that ended leaves it only the few seconds near the live edge.
         val playing = java.util.concurrent.atomic.AtomicLong()
         val plays = java.util.concurrent.atomic.AtomicInteger()
+        val loads = java.util.concurrent.atomic.AtomicInteger()
+        val pauses = java.util.concurrent.atomic.AtomicInteger()
+        val stops = java.util.concurrent.atomic.AtomicInteger()
+        val originReads = java.util.concurrent.atomic.AtomicInteger()
         val exhausted = java.util.concurrent.atomic.AtomicBoolean()
         fun playedOut() =
           exhausted.get() &&
@@ -336,6 +352,7 @@ class CastorRuntimeTest {
                   .setHeader("Content-Type", "image/png")
                   .setBody(Buffer().write(wrapped!!))
               if (request.path == "/video.mp4" || request.path == "/download") {
+                if (request.method != "HEAD") originReads.incrementAndGet()
                 val bytes = sample.readBytes()
                 val start =
                   request
@@ -371,8 +388,13 @@ class CastorRuntimeTest {
               val body =
                 when (action) {
                   "GetProtocolInfo" ->
-                    "<Source/><Sink>http-get:*:video/mp2t:DLNA.ORG_PN=AVC_TS_HD_50_AC3_ISO,http-get:*:video/mp4:DLNA.ORG_PN=AVC_MP4_MP_HD_AAC</Sink>"
+                    // A speaker such as the Gigaset L800HX lists sound alone.
+                    if (speaker)
+                      "<Source/><Sink>http-get:*:audio/mpeg:*,http-get:*:audio/wav:*,http-get:*:audio/x-aac:DLNA.ORG_PN=AAC_ADTS,http-get:*:audio/mp4:*</Sink>"
+                    else
+                      "<Source/><Sink>http-get:*:video/mp2t:DLNA.ORG_PN=AVC_TS_HD_50_AC3_ISO,http-get:*:video/mp4:DLNA.ORG_PN=AVC_MP4_MP_HD_AAC</Sink>"
                   "SetAVTransportURI" -> {
+                    loads.incrementAndGet()
                     uri =
                       Regex("<CurrentURI>(.*?)</CurrentURI>")
                         .find(request.body.readUtf8())!!
@@ -417,7 +439,13 @@ class CastorRuntimeTest {
                         // Restart deliberately closes the old chunked response before the new
                         // LOAD. A real receiver reconnects; the synthetic reader must not crash
                         // instrumentation while the replacement is being verified below.
-                        if (!restart && !stalledLive && currentCoroutineContext().isActive)
+                        if (
+                          !restart &&
+                            !stalledLive &&
+                            !pauseless &&
+                            !speaker &&
+                            currentCoroutineContext().isActive
+                        )
                           throw error
                       } finally {
                         response.disconnect()
@@ -440,8 +468,20 @@ class CastorRuntimeTest {
                     confirmed.countDown()
                     "<CurrentURI>${uri.replace("&", "&amp;")}</CurrentURI>"
                   }
-                  "Stop",
-                  "Pause" -> ""
+                  "Stop" -> {
+                    stops.incrementAndGet()
+                    ""
+                  }
+                  "Pause" -> {
+                    pauses.incrementAndGet()
+                    // Gigaset's speakers have no Pause: they answer it with UPnP 401, every time.
+                    if (pauseless)
+                      return xml(
+                          """<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><s:Fault><faultcode>s:Client</faultcode><faultstring>UPnPError</faultstring><detail><UPnPError xmlns="urn:schemas-upnp-org:control-1-0"><errorCode>401</errorCode><errorDescription>Invalid Action</errorDescription></UPnPError></detail></s:Fault></s:Body></s:Envelope>"""
+                        )
+                        .setResponseCode(500)
+                    ""
+                  }
                   else -> return MockResponse().setResponseCode(500)
                 }
               return xml(
@@ -490,7 +530,7 @@ class CastorRuntimeTest {
             else request
           var model: MainScreenViewModel? = null
           val id =
-            if (!pixels && !nativeQuality) {
+            if (!pixels && !nativeQuality && !pauseless && !speaker) {
               activity.onActivity {
                 model = ViewModelProvider(it)[MainScreenViewModel::class.java]
                 selected?.let { video -> model!!.selectVideo(context.contentResolver, video.uri) }
@@ -532,6 +572,46 @@ class CastorRuntimeTest {
             mediaReceived,
           )
           assertTrue("DLNA must fetch the phone's media route", uri.contains("/media/"))
+          if (pauseless) {
+            withTimeout(15_000) { while (data.playback(id).positionMs == null) delay(100) }
+            val played = plays.get()
+            val loaded = loads.get()
+            data.pause(id, true)
+            assertEquals("Pause is pressed once on the receiver", 1, pauses.get())
+            assertEquals("The receiver without Pause is stopped instead", 1, stops.get())
+            withTimeout(5000) { while (!data.playback(id).paused) delay(50) }
+            val held = data.playback(id)
+            assertTrue("The app hears the receiver has no pause of its own", held.pauseless)
+            assertFalse("A paused receiver is not resuming", held.resuming)
+            delay(3000)
+            assertEquals("No stream starts while the viewer holds the cast", played, plays.get())
+            assertNull("A pause the receiver lacks does not end the cast: $ended", ended)
+            val resuming = data.pause(id, false)
+            assertTrue("The app hears the cast is prepared again to resume", resuming.resuming && resuming.pauseless)
+            withTimeout(30_000) { while (plays.get() <= played) delay(100) }
+            assertEquals("Resume hands the receiver the stream again", loaded + 1, loads.get())
+            withTimeout(5000) { while (data.playback(id).paused) delay(50) }
+            withTimeout(15_000) { while (data.playback(id).resuming) delay(100) }
+            assertTrue("The receiver still has no pause of its own", data.playback(id).pauseless)
+            assertEquals("Resume presses no Pause", 1, pauses.get())
+            assertNull("Resume does not end the cast: $ended", ended)
+          }
+          if (speaker) {
+            withTimeout(15_000) { while (data.playback(id).positionMs == null) delay(100) }
+            val loaded = loads.get()
+            val played = plays.get()
+            val read = originReads.get()
+            val asked = android.os.SystemClock.elapsedRealtime()
+            data.seek(id, 20_000)
+            withTimeout(10_000) { while (plays.get() <= played) delay(25) }
+            val took = android.os.SystemClock.elapsedRealtime() - asked
+            assertEquals("The moved stream is handed once", loaded + 1, loads.get())
+            assertTrue("The speaker is handed the moved stream at once, not after another read: ${took}ms", took < 3000)
+            assertTrue("The moved stream is told apart from the first", uri.contains("moved=1"))
+            assertEquals("The source is not read again for a move within what the read holds", read, originReads.get())
+            withTimeout(15_000) { while ((data.playback(id).positionMs ?: 0) < 20_000) delay(100) }
+            assertNull("The move does not end the cast: $ended", ended)
+          }
           if (download) {
             val beganDownload = originStarted.get()
             assertTrue("The origin was never read", beganDownload > 0)
