@@ -1263,7 +1263,14 @@ type Playhead struct {
 	Position *durationpb.Duration `protobuf:"bytes,1,opt,name=position,proto3" json:"position,omitempty"`
 	Duration *durationpb.Duration `protobuf:"bytes,2,opt,name=duration,proto3" json:"duration,omitempty"`
 	// paused is set by Pause, by the device's own remote, or while castor buffers.
-	Paused        bool `protobuf:"varint,3,opt,name=paused,proto3" json:"paused,omitempty"`
+	Paused bool `protobuf:"varint,3,opt,name=paused,proto3" json:"paused,omitempty"`
+	// pauseless is a device with no pause of its own: castor stops it for a pause, and resuming prepares the cast
+	// again from there, which takes some seconds.
+	// Upstream proposal: how castor holds a device that has no pause of its own.
+	Pauseless bool `protobuf:"varint,1000,opt,name=pauseless,proto3" json:"pauseless,omitempty"`
+	// resuming is castor preparing the cast again from position to resume a pauseless device, until the device says it plays.
+	// Upstream proposal: how castor holds a device that has no pause of its own.
+	Resuming      bool `protobuf:"varint,1001,opt,name=resuming,proto3" json:"resuming,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1315,6 +1322,20 @@ func (x *Playhead) GetDuration() *durationpb.Duration {
 func (x *Playhead) GetPaused() bool {
 	if x != nil {
 		return x.Paused
+	}
+	return false
+}
+
+func (x *Playhead) GetPauseless() bool {
+	if x != nil {
+		return x.Pauseless
+	}
+	return false
+}
+
+func (x *Playhead) GetResuming() bool {
+	if x != nil {
+		return x.Resuming
 	}
 	return false
 }
@@ -2228,11 +2249,13 @@ const file_castor_v1_cast_proto_rawDesc = "" +
 	"\bHandover\x12;\n" +
 	"\bfidelity\x18\x01 \x01(\x0e2\x13.castor.v1.FidelityB\n" +
 	"\xbaH\a\x82\x01\x04\x10\x01 \x00R\bfidelity\x12!\n" +
-	"\fdolby_vision\x18\x02 \x01(\bR\vdolbyVision\"\xa7\x01\n" +
+	"\fdolby_vision\x18\x02 \x01(\bR\vdolbyVision\"\xe3\x01\n" +
 	"\bPlayhead\x12B\n" +
 	"\bposition\x18\x01 \x01(\v2\x19.google.protobuf.DurationB\v\xbaH\b\xc8\x01\x01\xaa\x01\x022\x00R\bposition\x12?\n" +
 	"\bduration\x18\x02 \x01(\v2\x19.google.protobuf.DurationB\b\xbaH\x05\xaa\x01\x02*\x00R\bduration\x12\x16\n" +
-	"\x06paused\x18\x03 \x01(\bR\x06paused\"\xb2\x01\n" +
+	"\x06paused\x18\x03 \x01(\bR\x06paused\x12\x1d\n" +
+	"\tpauseless\x18\xe8\a \x01(\bR\tpauseless\x12\x1b\n" +
+	"\bresuming\x18\xe9\a \x01(\bR\bresuming\"\xb2\x01\n" +
 	"\x05Ended\x126\n" +
 	"\tcompleted\x18\x01 \x01(\v2\x16.google.protobuf.EmptyH\x00R\tcompleted\x122\n" +
 	"\astopped\x18\x02 \x01(\v2\x16.google.protobuf.EmptyH\x00R\astopped\x12,\n" +

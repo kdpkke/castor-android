@@ -144,6 +144,7 @@ func startPuller(ctx context.Context, spec pullSpec, pcmOut *io.PipeWriter) (*ff
 }
 
 func (p *pull) run(ctx context.Context) {
+	began := time.Now()
 	defer close(p.done)
 	// The read owns this pipe. Cancellation must unblock the PCM tee even if
 	// transcription has stopped consuming but has not returned yet.
@@ -164,6 +165,8 @@ func (p *pull) run(ctx context.Context) {
 		spooled = io.MultiWriter(p.spool, p.index)
 		defer p.index.Close()
 	}
+	// Until the origin answers, the buffer holds nothing a device could start from.
+	spooled = &firstMedia{Writer: spooled, ctx: ctx, began: began}
 	_, err := io.Copy(spooled, p.proc.Stdout)
 	if err != nil {
 		// A reader nobody drains blocks on its pipe, so Wait would never return.
@@ -190,6 +193,21 @@ func (p *pull) run(ctx context.Context) {
 	if err == nil && ctx.Err() == nil {
 		slog.InfoContext(ctx, "upstream pull complete", "spooled_bytes", p.spool.Size())
 	}
+}
+
+// firstMedia says once how long the read waited for its first media: how slowly its origin opened.
+type firstMedia struct {
+	io.Writer
+	ctx   context.Context
+	began time.Time
+	once  sync.Once
+}
+
+func (f *firstMedia) Write(b []byte) (int, error) {
+	f.once.Do(func() {
+		slog.InfoContext(f.ctx, "the read brought its first media", "after", time.Since(f.began).Round(time.Millisecond))
+	})
+	return f.Writer.Write(b)
 }
 
 // Progress is the process's -progress sample, counted from where this read began, whichever read carried it on.

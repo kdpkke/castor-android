@@ -38,9 +38,10 @@ func negotiateCaps(ctx context.Context, loc *goupnp.RootDevice, u *url.URL) (*me
 		withRendererCaptions(caps, samsung)
 		return caps, sinks, nil
 	}
+	identity := describe(loc)
 	manager, err := findService(loc, u, "ConnectionManager")
 	if err != nil {
-		slog.WarnContext(ctx, "DLNA ConnectionManager unavailable; using conservative capabilities", "error", err)
+		slog.WarnContext(ctx, "DLNA ConnectionManager unavailable; using conservative capabilities", append(identity, "error", err)...)
 		return fallback()
 	}
 	queryCtx, cancel := context.WithTimeout(ctx, capsTimeout)
@@ -52,20 +53,57 @@ func negotiateCaps(ctx context.Context, loc *goupnp.RootDevice, u *url.URL) (*me
 		if ctx.Err() != nil {
 			return nil, nil, fmt.Errorf("asking the device what it plays: %w", err)
 		}
-		slog.WarnContext(ctx, "DLNA GetProtocolInfo failed; using conservative capabilities", "error", err)
+		slog.WarnContext(ctx, "DLNA GetProtocolInfo failed; using conservative capabilities", append(identity, "error", err)...)
 		return fallback()
 	}
+	// The sink is the device's own word on what it plays, which every compatibility report needs verbatim.
+	slog.DebugContext(ctx, "DLNA sink protocolInfo", append(identity, "sink", response.Sink)...)
 	caps, sinks := parseSinkProtocolInfo(response.Sink)
 	if len(caps.Formats) == 0 {
-		slog.WarnContext(ctx, "DLNA sink contains no supported playback envelope; using conservative capabilities")
+		message := "DLNA sink contains no supported playback envelope; using conservative capabilities"
+		if listsSoundOnly(response.Sink) {
+			message = "the device plays sound only, in no format castor makes (ADTS AAC or WAV); it will likely refuse the conservative capabilities used instead"
+		}
+		slog.WarnContext(ctx, message, append(identity, "sink", response.Sink)...)
 		return fallback()
 	}
 	withRendererCaptions(caps, samsung)
-	slog.InfoContext(ctx, "negotiated device capabilities", "device", loc.Device.FriendlyName,
-		"manufacturer", loc.Device.Manufacturer, "model", loc.Device.ModelName, "formats", len(caps.Formats),
-		"containers", containers(caps), "samsung_captions", samsung)
+	slog.InfoContext(ctx, "negotiated device capabilities", append(identity, "formats", len(caps.Formats),
+		"containers", containers(caps), "audio_only", audioOnly(caps), "samsung_captions", samsung)...)
+	if audioOnly(caps) {
+		slog.InfoContext(ctx, "the device plays sound only; a cast sends it the audio track alone", append(identity, "sink", response.Sink)...)
+	}
 
 	return caps, sinks, nil
+}
+
+// describe is the device's identity as its description states it, for every log a compatibility report reads.
+func describe(loc *goupnp.RootDevice) []any {
+	d := loc.Device
+	var services []string
+	d.VisitServices(func(s *goupnp.Service) { services = append(services, s.ServiceType) })
+	return []any{"device", d.FriendlyName, "manufacturer", d.Manufacturer, "model", d.ModelName,
+		"model_number", d.ModelNumber, "device_type", d.DeviceType, "services", services}
+}
+
+// listsSoundOnly is a sink that names sound formats and no picture.
+func listsSoundOnly(sink string) bool {
+	var sound, picture bool
+	for row := range strings.SplitSeq(sink, ",") {
+		fields := strings.SplitN(strings.TrimSpace(row), ":", 4)
+		if len(fields) < 3 {
+			continue
+		}
+		mime := strings.ToLower(fields[2])
+		sound = sound || strings.HasPrefix(mime, "audio/")
+		picture = picture || strings.HasPrefix(mime, "video/")
+	}
+	return sound && !picture
+}
+
+// audioOnly is a device whose every format carries sound alone.
+func audioOnly(caps *mediav1.Capabilities) bool {
+	return len(caps.GetFormats()) > 0 && !slices.ContainsFunc(caps.GetFormats(), func(f *mediav1.FormatSupport) bool { return f.GetAudio() == nil })
 }
 
 // samsungRenderer identifies the renderers that use Samsung's SRT extension.
@@ -122,6 +160,7 @@ func parseSinkProtocolInfo(sink string) (*mediav1.Capabilities, map[mediav1.Cont
 	sinks := map[mediav1.Container]sinkEntry{}
 	var captions []mediav1.CaptionFormat
 	var unannounced []mediav1.Container
+	var sounds []soundRow
 	for entry := range strings.SplitSeq(sink, ",") {
 		fields := strings.SplitN(strings.TrimSpace(entry), ":", 4)
 		if len(fields) != 4 || !strings.EqualFold(fields[0], "http-get") {
@@ -133,6 +172,13 @@ func parseSinkProtocolInfo(sink string) (*mediav1.Capabilities, map[mediav1.Cont
 			captions = append(captions, mediav1.CaptionFormat_CAPTION_FORMAT_SRT)
 		case "text/vtt":
 			captions = append(captions, mediav1.CaptionFormat_CAPTION_FORMAT_VTT)
+		}
+		if ct, codec, ok := soundOnly(mime); ok {
+			// A sound row says nothing of a video container; it is kept for a device that plays nothing else.
+			if !slices.ContainsFunc(sounds, func(s soundRow) bool { return s.container == ct }) {
+				sounds = append(sounds, soundRow{container: ct, codec: codec, entry: sinkEntry{mime: fields[2], features: fields[3]}})
+			}
+			continue
 		}
 		ct, cok := containerFromMIME(mime)
 		// A 192-byte MPEG-TS row says what the device decodes, never how to announce castor's 188-byte packets.
@@ -196,6 +242,20 @@ func parseSinkProtocolInfo(sink string) (*mediav1.Capabilities, map[mediav1.Cont
 		}
 		return cmp.Compare(rank(a), rank(b))
 	})
+	if len(r.Formats) == 0 && len(sounds) > 0 {
+		// A speaker: the picture is left out and the sound sent alone, in the order castor prefers to make it.
+		r.Provenance = "receiver ConnectionManager protocolInfo: sound only, so a cast sends the audio track alone"
+		slices.SortStableFunc(sounds, func(a, b soundRow) int {
+			return cmp.Compare(slices.Index(soundPreference, a.container), slices.Index(soundPreference, b.container))
+		})
+		for _, s := range sounds {
+			r.Formats = append(r.Formats, &mediav1.FormatSupport{
+				Transport: &mediav1.FormatSupport_Progressive{Progressive: &mediav1.ProgressiveSupport{Container: progressiveContainers[s.container]}},
+				Tracks:    &mediav1.FormatSupport_Audio{Audio: audioSupportFor(s.codec)},
+			})
+			sinks[s.container] = s.entry
+		}
+	}
 	for _, f := range r.Formats {
 		f.Captions = slices.Clone(captions)
 	}
@@ -257,6 +317,33 @@ var progressiveContainers = map[mediav1.Container]mediav1.ProgressiveSupport_Con
 	mediav1.Container_CONTAINER_MPEGTS: mediav1.ProgressiveSupport_CONTAINER_MPEGTS,
 	mediav1.Container_CONTAINER_MP4:    mediav1.ProgressiveSupport_CONTAINER_MP4,
 	mediav1.Container_CONTAINER_MKV:    mediav1.ProgressiveSupport_CONTAINER_MKV,
+	mediav1.Container_CONTAINER_ADTS:   mediav1.ProgressiveSupport_CONTAINER_ADTS,
+	mediav1.Container_CONTAINER_WAV:    mediav1.ProgressiveSupport_CONTAINER_WAV,
+}
+
+// soundRow is one sound-only container a sink names, kept apart from its video rows.
+type soundRow struct {
+	container mediav1.Container
+	codec     mediav1.AudioCodec
+	entry     sinkEntry
+}
+
+// soundOnly reads the DLNA MIME spellings of the sound-only streams castor can make. audio/mp4 is left out: castor's
+// fragmented MP4 cuts fragments at video keyframes, which a stream of sound alone never has.
+func soundOnly(mime string) (mediav1.Container, mediav1.AudioCodec, bool) {
+	switch mime {
+	case "audio/aac", "audio/x-aac", "audio/aacp", "audio/adts", "audio/vnd.dlna.adts":
+		return mediav1.Container_CONTAINER_ADTS, mediav1.AudioCodec_AUDIO_CODEC_AAC, true
+	case "audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave":
+		return mediav1.Container_CONTAINER_WAV, mediav1.AudioCodec_AUDIO_CODEC_PCM_S16LE, true
+	}
+	return mediav1.Container_CONTAINER_UNSPECIFIED, mediav1.AudioCodec_AUDIO_CODEC_UNSPECIFIED, false
+}
+
+// soundPreference orders sound-only containers: AAC copied as it is first, uncompressed PCM, the heaviest, last.
+var soundPreference = []mediav1.Container{
+	mediav1.Container_CONTAINER_ADTS,
+	mediav1.Container_CONTAINER_WAV,
 }
 
 // servedPreference orders the progressive containers castor would serve a renderer.

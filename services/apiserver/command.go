@@ -19,8 +19,9 @@ import (
 type Media func(ctx context.Context, cmd *cli.Command) (transport.Endpoint, func(), error)
 type Scraping func(context.Context, *cli.Command) (transport.Endpoint, func(), error)
 
-// DeviceDiscovery supplies devices found outside Castor's Go network discovery.
-type DeviceDiscovery func(context.Context) ([]*castorv1.Device, error)
+// DeviceDiscovery supplies devices found outside Castor's Go network discovery. wanted is the public id of the device a
+// cast looks for, which it may answer with what it saw lately, or empty for every device as it is now.
+type DeviceDiscovery func(ctx context.Context, wanted string) ([]*castorv1.Device, error)
 
 // Command is `castor api-server`: the API server alone, casting through the media server servers.media.url names, until interrupted.
 func Command() *cli.Command {

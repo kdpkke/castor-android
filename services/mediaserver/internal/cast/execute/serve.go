@@ -40,6 +40,8 @@ type delivery struct {
 	rate switchable
 	// sought hears each time the device asked for the stream from elsewhere, nil for a stream served from its start only.
 	sought <-chan struct{}
+	// moves makes the delivery again from elsewhere in the read's buffer, nil for a delivery that cannot be.
+	moves *movable
 }
 
 // switchable is a delivery whose rate can change while the device plays it.
@@ -62,6 +64,12 @@ type producer interface {
 	onHardware() bool
 }
 
+// shown is what a device is sent of the tracks a cast requires: a device that plays no picture, as a speaker, is sent none.
+func shown(required media.TrackRequirements, device media.Capabilities) media.TrackRequirements {
+	required.Video = required.Video && device.PlaysPicture()
+	return required
+}
+
 // validateOutput checks the encoder's actual result, not just its requested flags.
 // Probing local artifacts never consumes the receiver's HTTP delivery counters.
 func (s *preparation) validateOutput(d delivery, opts encodePlan, f feed) error {
@@ -71,7 +79,7 @@ func (s *preparation) validateOutput(d delivery, opts encodePlan, f feed) error 
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
 	defer cancel()
-	expected := opts.Probe.RequiredTracks().Or(s.attempt.Program.RequiredTracks())
+	expected := shown(opts.Probe.RequiredTracks().Or(s.attempt.Program.RequiredTracks()), s.capabilities)
 	if f.buffered != nil {
 		expected = expected.Or(f.buffered.expected)
 	}
@@ -158,6 +166,7 @@ func (s *preparation) produce(work string, f feed, opts encodePlan, burn burnRen
 		d = delivery{sink: prepared.Output}
 		if err = s.publish(&d); err == nil {
 			d.output, err = s.produceOnce(f, encoderOpts, prepared, dir, burn)
+			d.moves, _ = d.output.(*movable)
 		}
 	}
 	if err != nil {
@@ -196,6 +205,12 @@ func (s *preparation) produceOnce(f feed, encoderOpts encoding.EncodeOptions, pr
 		<-production.Done()
 		return production.Err()
 	})
+	// Android extension: a speaker's stream, which one encoder makes over a read's whole buffer, is made again from
+	// elsewhere in it, where the viewer moves the cast, without reading the source again (move.go). A stream with a
+	// picture is not: no device that plays one was seen to need it, and none was tried with it.
+	if stream, ok := prepared.Output.(output.Seekable); ok && !s.capabilities.PlaysPicture() && in != nil && burn == nil && f.buffered.reader.index != nil && f.buffered.transcript == nil {
+		return &movable{s: s, opts: encoderOpts, dir: dir, stream: stream, reader: f.buffered.reader, made: production}, nil
+	}
 	return production, nil
 }
 

@@ -124,6 +124,7 @@ func (c *coordinator) finish() (ran, error) {
 		err = &recovery.Interrupted{Cause: c.interruption, Failure: err}
 	}
 	r := p.reached
+	r.shift = c.shift
 	// Read once every worker joined, so nothing still writes it.
 	if c.observer != nil {
 		r.seen = c.observer.Latest()

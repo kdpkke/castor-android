@@ -292,6 +292,11 @@ func (s *preparation) publishSource(in media.Input, kind compose.Kind) (*url.URL
 	name := forward.Name(in.ContentType)
 	mux := http.NewServeMux()
 	client := &http.Client{Transport: forward.Transport()}
+	// The connections kept ready for the device's next range close with this attempt.
+	s.releases.push(func() error {
+		client.CloseIdleConnections()
+		return nil
+	})
 	var handler http.Handler
 	if kind == compose.Redirect {
 		handler = forward.Redirect(client, in.URL, in.ContentType, served)

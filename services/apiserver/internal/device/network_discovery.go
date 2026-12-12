@@ -6,9 +6,9 @@ import (
 	"sync"
 )
 
-// NetworkDiscovery finds devices through Castor's protocol families.
+// NetworkDiscovery finds devices through Castor's protocol families; it sweeps them all whatever device is wanted.
 func NetworkDiscovery(families []Family) Discovery {
-	return func(ctx context.Context) ([]Info, error) {
+	return func(ctx context.Context, _ string) ([]Info, error) {
 		found := make([][]Info, len(families))
 		var wg sync.WaitGroup
 		for i, family := range families {

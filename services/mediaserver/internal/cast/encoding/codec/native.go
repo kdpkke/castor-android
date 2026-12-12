@@ -16,7 +16,8 @@ func originalTracks(in Inputs, videoRules, audioRules []refusalRule) (Plan, erro
 		return Plan{}, fmt.Errorf("%w: no video or audio was measured", media.ErrNativeIncompatible)
 	}
 	p := Plan{Video: OmitVideo(), Audio: OmitAudio()}
-	if in.Probe.HasVideo() {
+	// Leaving the picture out of a speaker's cast converts nothing: its sound is still the original's.
+	if in.Probe.HasVideo() && hasPicture(in) {
 		p.Video = CopyVideo()
 		p.Refusals = append(p.Refusals, originalRefusals(videoRules, in)...)
 	}

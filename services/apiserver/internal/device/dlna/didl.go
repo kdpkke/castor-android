@@ -18,7 +18,7 @@ var captionKinds = map[mediav1.CaptionFormat]string{
 }
 
 // streamed has every progressive format served with DLNA's streaming transfer headers.
-func streamed(caps *mediav1.Capabilities) {
+func streamed(caps *mediav1.Capabilities, sinks map[mediav1.Container]sinkEntry) {
 	for _, f := range caps.GetFormats() {
 		if progressive := f.GetProgressive(); progressive != nil {
 			progressive.ServedHeaders = map[string]string{
@@ -26,9 +26,20 @@ func streamed(caps *mediav1.Capabilities) {
 				"Accept-Ranges":         "none",
 				"transferMode.dlna.org": "Streaming",
 			}
+			// A speaker is served its sound as the type it named, which may differ from the container's own, as audio/mp4 does.
+			if f.GetAudio() != nil {
+				for container, progressiveContainer := range progressiveContainers {
+					if entry, ok := sinks[container]; ok && progressiveContainer == progressive.GetContainer() && sound(entry) {
+						progressive.ServedHeaders["Content-Type"] = entry.mime
+					}
+				}
+			}
 		}
 	}
 }
+
+// sound is a sink entry for a sound-only stream.
+func sound(entry sinkEntry) bool { return strings.HasPrefix(strings.ToLower(entry.mime), "audio/") }
 
 // streamingFlags are DLNA 1.5's streaming and background modes, with connection stalling so a paused device keeps its connection.
 const streamingFlags = "DLNA.ORG_FLAGS=01700000000000000000000000000000"
@@ -104,7 +115,7 @@ func buildDIDLMetadata(entry sinkEntry, playback device.Playback, samsung bool) 
 			Description: playback.Info.GetSynopsis(),
 			Date:        playback.Info.GetReleaseDate(),
 			AlbumArtURI: playback.Info.GetImageUrl(),
-			Class:       "object.item.videoItem",
+			Class:       itemClass(entry),
 			Res: []didlRes{{
 				ProtocolInfo: fmt.Sprintf("http-get:*:%s:%s", entry.mime, stated(entry, playback.Play)),
 				Value:        playback.URL.String(),
@@ -125,6 +136,14 @@ func buildDIDLMetadata(entry sinkEntry, playback device.Playback, samsung bool) 
 		return "", fmt.Errorf("marshaling DIDL-Lite: %w", err)
 	}
 	return string(data), nil
+}
+
+// itemClass is the UPnP class a renderer files the stream under; a speaker may refuse a video item.
+func itemClass(entry sinkEntry) string {
+	if sound(entry) {
+		return "object.item.audioItem.musicTrack"
+	}
+	return "object.item.videoItem"
 }
 
 // liveLength stands in for the length of a live stream: a renderer told none reports no position and may not start the next stream.

@@ -3,6 +3,7 @@ package wire
 
 import (
 	"errors"
+	"fmt"
 	"net/url"
 
 	"google.golang.org/protobuf/proto"
@@ -12,11 +13,12 @@ import (
 )
 
 var audioCodecs = map[mediav1.AudioCodec]media.Codec{
-	mediav1.AudioCodec_AUDIO_CODEC_AAC:    media.CodecAAC,
-	mediav1.AudioCodec_AUDIO_CODEC_AC3:    media.CodecAC3,
-	mediav1.AudioCodec_AUDIO_CODEC_EAC3:   media.CodecEAC3,
-	mediav1.AudioCodec_AUDIO_CODEC_MP3:    media.CodecMP3,
-	mediav1.AudioCodec_AUDIO_CODEC_VORBIS: media.CodecVorbis,
+	mediav1.AudioCodec_AUDIO_CODEC_AAC:       media.CodecAAC,
+	mediav1.AudioCodec_AUDIO_CODEC_AC3:       media.CodecAC3,
+	mediav1.AudioCodec_AUDIO_CODEC_EAC3:      media.CodecEAC3,
+	mediav1.AudioCodec_AUDIO_CODEC_MP3:       media.CodecMP3,
+	mediav1.AudioCodec_AUDIO_CODEC_VORBIS:    media.CodecVorbis,
+	mediav1.AudioCodec_AUDIO_CODEC_PCM_S16LE: media.CodecPCMS16LE,
 }
 
 var h264Profiles = map[mediav1.H264Support_Profile]media.Profile{
@@ -77,6 +79,8 @@ func FromCapabilities(c *mediav1.Capabilities) media.Capabilities {
 				mediav1.ProgressiveSupport_CONTAINER_MPEGTS: media.TransportMPEGTS,
 				mediav1.ProgressiveSupport_CONTAINER_MKV:    media.TransportMKV,
 				mediav1.ProgressiveSupport_CONTAINER_WEBM:   media.TransportWebM,
+				mediav1.ProgressiveSupport_CONTAINER_ADTS:   media.TransportADTS,
+				mediav1.ProgressiveSupport_CONTAINER_WAV:    media.TransportWAV,
 			}[t.Progressive.GetContainer()]
 		case *mediav1.FormatSupport_Hls:
 			switch t.Hls.GetSubtitles() {
@@ -183,7 +187,8 @@ func fromVideo(v *mediav1.VideoSupport) (media.VideoSupport, bool) {
 	return media.VideoSupport{}, false
 }
 
-// FromDeviceError is how the wire says a device failed, a *media.Gone for one that went away.
+// FromDeviceError is how the wire says a device failed, a *media.Gone for one that went away and
+// media.ErrUnsupported for a control it does not have.
 func FromDeviceError(e *mediav1.DeviceError) error {
 	if g := e.GetGone(); g != nil {
 		gone := &media.Gone{Device: g.GetDevice(), Observed: g.GetObserved()}
@@ -191,6 +196,9 @@ func FromDeviceError(e *mediav1.DeviceError) error {
 			gone.Err = errors.New(g.GetCause())
 		}
 		return gone
+	}
+	if u := e.GetUnsupported(); u != nil {
+		return fmt.Errorf("%w: %s", media.ErrUnsupported, u.GetCause())
 	}
 	return errors.New(e.GetMessage())
 }

@@ -42,11 +42,20 @@ type Intent struct {
 
 // Seek asks the cast to play from At in its media; Accepted hears whether its media has that position.
 type Seek struct {
-	At       time.Duration
+	At time.Duration
+	// Hold starts the attempt from At only once a later seek that does not hold comes, as while the viewer holds a
+	// device castor stopped for them because it has no pause of its own. An attempt that read At holds the cast itself
+	// instead, as its mover says, and makes the seek that resumes it from that read.
+	Hold     bool
 	Accepted chan<- error
 	// Leaving is called once the seek is taken, before the attempt from At starts.
 	Leaving func()
 }
+
+// Mover makes the viewer's seek to at in the attempt that plays, without another attempt, and says whether it did;
+// it calls leaving once it takes the seek, since any seek moves the device off the stream it plays. A seek that holds
+// hands the device nothing: the attempt keeps what it read, from which the seek that resumes the cast makes the stream.
+type Mover func(at time.Duration, hold bool, leaving func()) bool
 
 // ErrNoPosition refuses a seek outside the media, or into a live one.
 var ErrNoPosition = errors.New("the media has no such position")
@@ -89,6 +98,10 @@ type Attempt struct {
 
 	// Climb is how long the attempt plays well before a better link is tried, zero for never.
 	Climb time.Duration
+
+	// Movers hears the mover of an attempt that plays a stream it can move within; recovery sets it for the attempt
+	// it runs, and nil hears none.
+	Movers chan<- Mover
 }
 
 // identity is exactly the fields a strategy can change, which is the ledger's key; Try is left out.

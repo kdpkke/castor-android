@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stupside/castor/services/mediaserver/internal/cast/compose"
@@ -833,4 +834,220 @@ func TestACastResumesFromWhereItsPlaybackReallyBegan(t *testing.T) {
 	if got := run.seen[1].Program.Start; got != 156*time.Second {
 		t.Errorf("second attempt starts at %s, want the 56s the playback began at and the 100s played", got)
 	}
+}
+
+// A viewer tapping along the timeline sends seek after seek; each one alone would start the cast over and read the
+// source again, so a run of them moves the cast once, to the last.
+func TestAHeldSeekStartsNoAttemptUntilASeekThatDoesNotHold(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		head := link(t, "https://cdn.example/one.m3u8")
+		seeks := make(chan Seek)
+		in := Intent{Turns: unheard{}, Candidates: []*source.Stream{head}, Deadline: 30 * time.Second, Seeks: seeks}
+		var seen []Attempt
+		run := runnerFunc(func(ctx context.Context, a Attempt) Outcome {
+			seen = append(seen, a)
+			if len(seen) > 1 {
+				return delivered
+			}
+			<-ctx.Done()
+			return Outcome{Err: context.Cause(ctx), Evidence: Evidence{Reached: health.Playing, Cancelled: true}}
+		})
+		cast := make(chan error, 1)
+		go func() { cast <- Cast(t.Context(), in, run, publishing(head, ladder(), source.Rendition{})) }()
+
+		accepted := make(chan error, 1)
+		seek := func(at time.Duration, hold bool) {
+			seeks <- Seek{At: at, Hold: hold, Accepted: accepted, Leaving: func() {}}
+			if err := <-accepted; err != nil {
+				t.Fatalf("seek to %s: %v", at, err)
+			}
+		}
+		seek(10*time.Minute, true)
+		time.Sleep(time.Minute)
+		seek(12*time.Minute, true)
+		time.Sleep(time.Minute)
+		if len(seen) != 1 {
+			t.Fatalf("ran %d attempts while the viewer held the cast, want only the one they paused", len(seen))
+		}
+		seek(12*time.Minute, false)
+		if err := <-cast; err != nil {
+			t.Fatalf("cast: %v", err)
+		}
+		if len(seen) != 2 || seen[1].Program.Start != 12*time.Minute || seen[1].Try != 2 {
+			t.Errorf("ran %d attempts, the last from %s; want a second from where the held cast was moved, 12m", len(seen), seen[len(seen)-1].Program.Start)
+		}
+	})
+}
+
+func TestASeekTheAttemptMakesWithinItStartsNoOtherAttempt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		head := link(t, "https://cdn.example/one.m3u8")
+		seeks := make(chan Seek)
+		in := Intent{Turns: unheard{}, Candidates: []*source.Stream{head}, Deadline: 30 * time.Second, Seeks: seeks}
+		var seen []Attempt
+		var moved []time.Duration
+		run := runnerFunc(func(ctx context.Context, a Attempt) Outcome {
+			seen = append(seen, a)
+			if len(seen) > 1 {
+				return delivered
+			}
+			// The first attempt read the media up to 45 minutes in, and moves within that.
+			mover := Mover(func(at time.Duration, _ bool, leaving func()) bool {
+				if at > 45*time.Minute {
+					return false
+				}
+				leaving()
+				moved = append(moved, at)
+				return true
+			})
+			select {
+			case a.Movers <- mover:
+			case <-ctx.Done():
+			}
+			<-ctx.Done()
+			return Outcome{Err: context.Cause(ctx), Evidence: Evidence{Reached: health.Playing, Cancelled: true}}
+		})
+		left := 0
+		cast := make(chan error, 1)
+		go func() { cast <- Cast(t.Context(), in, run, publishing(head, ladder(), source.Rendition{})) }()
+
+		accepted := make(chan error, 1)
+		seek := func(at time.Duration) {
+			seeks <- Seek{At: at, Accepted: accepted, Leaving: func() { left++ }}
+			if err := <-accepted; err != nil {
+				t.Fatalf("seek to %s: %v", at, err)
+			}
+		}
+		synctest.Wait()
+		seek(40 * time.Minute)
+		seek(30 * time.Minute)
+		time.Sleep(2 * seekSettle)
+		if len(seen) != 1 || !slices.Equal(moved, []time.Duration{40 * time.Minute, 30 * time.Minute}) || left != 2 {
+			t.Fatalf("ran %d attempts and moved %v, leaving the stream %d times; want the attempt that plays to make both seeks within it", len(seen), moved, left)
+		}
+		seek(90 * time.Minute)
+		if err := <-cast; err != nil {
+			t.Fatalf("cast: %v", err)
+		}
+		if len(seen) != 2 || seen[1].Program.Start != 90*time.Minute || left != 3 {
+			t.Errorf("ran %d attempts, the last from %s; want a second from 90m, which the first had not read", len(seen), seen[len(seen)-1].Program.Start)
+		}
+	})
+}
+
+// The Gigaset's pause, which it has not got, cut the attempt that played it: the resume started another that read the
+// source again from where the viewer paused, which a slow source took half a minute to answer, and every seek after
+// fell outside that read. Within what the attempt that plays read, a pause holds the cast in that attempt, which keeps
+// its read for the resume and the seeks that follow.
+func TestAPauseWithinWhatTheAttemptReadKeepsThatAttemptForTheResume(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		head := link(t, "https://cdn.example/one.m3u8")
+		seeks := make(chan Seek)
+		in := Intent{Turns: unheard{}, Candidates: []*source.Stream{head}, Deadline: 30 * time.Second, Seeks: seeks}
+		type made struct {
+			at   time.Duration
+			hold bool
+		}
+		var seen []Attempt
+		var moved []made
+		run := runnerFunc(func(ctx context.Context, a Attempt) Outcome {
+			seen = append(seen, a)
+			if len(seen) > 1 {
+				return delivered
+			}
+			// The first attempt read the media up to 45 minutes in.
+			mover := Mover(func(at time.Duration, hold bool, leaving func()) bool {
+				if at > 45*time.Minute {
+					return false
+				}
+				leaving()
+				moved = append(moved, made{at: at, hold: hold})
+				return true
+			})
+			select {
+			case a.Movers <- mover:
+			case <-ctx.Done():
+			}
+			<-ctx.Done()
+			return Outcome{Err: context.Cause(ctx), Evidence: Evidence{Reached: health.Playing, Cancelled: true}}
+		})
+		cast := make(chan error, 1)
+		go func() { cast <- Cast(t.Context(), in, run, publishing(head, ladder(), source.Rendition{})) }()
+
+		accepted := make(chan error, 1)
+		seek := func(at time.Duration, hold bool) {
+			seeks <- Seek{At: at, Hold: hold, Accepted: accepted, Leaving: func() {}}
+			if err := <-accepted; err != nil {
+				t.Fatalf("seek to %s: %v", at, err)
+			}
+		}
+		synctest.Wait()
+		seek(40*time.Minute, true)
+		time.Sleep(time.Minute)
+		seek(30*time.Minute, true)
+		time.Sleep(time.Minute)
+		seek(30*time.Minute, false)
+		seek(20*time.Minute, false)
+		time.Sleep(2 * seekSettle)
+		want := []made{{40 * time.Minute, true}, {30 * time.Minute, true}, {30 * time.Minute, false}, {20 * time.Minute, false}}
+		if len(seen) != 1 || !slices.Equal(moved, want) {
+			t.Fatalf("ran %d attempts and moved %v; want the attempt that plays to hold the cast, resume it and seek within what it read", len(seen), moved)
+		}
+
+		// A pause where the read has not got holds the cast with no attempt, as before; its resume starts another.
+		seek(90*time.Minute, true)
+		time.Sleep(time.Minute)
+		if len(seen) != 1 {
+			t.Fatalf("ran %d attempts while the viewer held the cast, want only the one they paused", len(seen))
+		}
+		seek(90*time.Minute, false)
+		if err := <-cast; err != nil {
+			t.Fatalf("cast: %v", err)
+		}
+		if len(seen) != 2 || seen[1].Program.Start != 90*time.Minute || seen[1].Try != 2 {
+			t.Errorf("ran %d attempts, the last from %s; want a second from 90m, which the first had not read", len(seen), seen[len(seen)-1].Program.Start)
+		}
+	})
+}
+
+func TestARunOfSeeksMovesTheCastOnceToTheLast(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		head := link(t, "https://cdn.example/one.m3u8")
+		seeks := make(chan Seek)
+		in := Intent{Turns: unheard{}, Candidates: []*source.Stream{head}, Deadline: 30 * time.Second, Seeks: seeks}
+		finish := make(chan struct{})
+		var seen []Attempt
+		run := runnerFunc(func(ctx context.Context, a Attempt) Outcome {
+			seen = append(seen, a)
+			select {
+			case <-ctx.Done():
+				return Outcome{Err: context.Cause(ctx), Evidence: Evidence{Reached: health.Playing, Cancelled: true}}
+			case <-finish:
+				return delivered
+			}
+		})
+		cast := make(chan error, 1)
+		go func() { cast <- Cast(t.Context(), in, run, publishing(head, ladder(), source.Rendition{})) }()
+
+		accepted := make(chan error, 1)
+		for _, at := range []time.Duration{81 * time.Second, 102 * time.Second, 82 * time.Second, 162 * time.Second} {
+			seeks <- Seek{At: at, Accepted: accepted, Leaving: func() {}}
+			if err := <-accepted; err != nil {
+				t.Fatalf("seek to %s: %v", at, err)
+			}
+			time.Sleep(300 * time.Millisecond)
+		}
+		time.Sleep(2 * seekSettle)
+		close(finish)
+		if err := <-cast; err != nil {
+			t.Fatalf("cast: %v", err)
+		}
+		var starts []time.Duration
+		for _, a := range seen {
+			starts = append(starts, a.Program.Start)
+		}
+		if len(seen) != 2 || seen[1].Program.Start != 162*time.Second || seen[1].Try != 2 {
+			t.Errorf("attempts started at %v, want the first and one from the last seek, 2m42s", starts)
+		}
+	})
 }

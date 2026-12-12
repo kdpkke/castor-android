@@ -76,7 +76,7 @@ func TestEmbeddedExternalDiscoveryFeedsTheDeviceAPI(t *testing.T) {
 	cfg := defaults()
 	cfg.Servers.Media.URL = "http://media.example:8410"
 	cfg.Servers.Scraping.URL = "http://scraping.example:8412"
-	discovery := DeviceDiscovery(func(context.Context) ([]*castorv1.Device, error) {
+	discovery := DeviceDiscovery(func(context.Context, string) ([]*castorv1.Device, error) {
 		return []*castorv1.Device{{Id: "native-tv", Name: "Android TV", Type: castorv1.DeviceType_DEVICE_TYPE_DLNA, Address: "http://192.0.2.20/description.xml"}}, nil
 	})
 	srv, stop, err := cfg.server(t.Context(), &cli.Command{}, nil, nil, discovery)

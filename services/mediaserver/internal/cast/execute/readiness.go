@@ -3,6 +3,8 @@ package execute
 import (
 	"context"
 	"fmt"
+	"strconv"
+	"time"
 
 	"github.com/stupside/castor/services/mediaserver/internal/media"
 )
@@ -43,6 +45,23 @@ func certifyPresentation(p presentation) (readyPresentation, error) {
 
 func (p readyPresentation) play(ctx context.Context, device Device) error {
 	return hand(ctx, device, Playback{URL: p.target, Captions: p.captions, Stream: p.stream(), Begins: p.reached.began})
+}
+
+// movedTo is what the device is handed for the stream made again began into the attempt's program: its URL tells it
+// apart from the stream the device plays, which a renderer handed the same URL may keep playing.
+func (p readyPresentation) movedTo(began time.Duration, handed int) Playback {
+	target := *p.target
+	query := target.Query()
+	query.Set("moved", strconv.Itoa(handed))
+	target.RawQuery = query.Encode()
+	stream := p.stream()
+	if served, ok := stream.(Served); ok && served.Runtime != nil {
+		runtime := *served.Runtime
+		runtime.Length -= began
+		served.Runtime = &runtime
+		stream = served
+	}
+	return Playback{URL: &target, Captions: p.captions, Stream: stream, Begins: p.reached.began + began}
 }
 
 // stream is how what the device is handed reaches it.

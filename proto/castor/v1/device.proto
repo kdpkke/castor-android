@@ -67,7 +67,11 @@ enum Fidelity {
   FIDELITY_ORIGINAL_FILE = 3;
 }
 
-message ListDevicesRequest {}
+message ListDevicesRequest {
+  // device_id names the device the asker looks for, by the id a cast's target gives it, or is empty for every device.
+  // A server that saw that device lately may answer at once with what it saw then, rather than search again.
+  string device_id = 1000 [(buf.validate.field).string.max_bytes = 256];
+}
 
 message ListDevicesResponse {
   repeated Device devices = 1;

@@ -212,6 +212,13 @@ message Playhead {
   google.protobuf.Duration duration = 2 [(buf.validate.field).duration.gt = {}];
   // paused is set by Pause, by the device's own remote, or while castor buffers.
   bool paused = 3;
+  // pauseless is a device with no pause of its own: castor stops it for a pause, and resuming prepares the cast
+  // again from there, which takes some seconds.
+  // Upstream proposal: how castor holds a device that has no pause of its own.
+  bool pauseless = 1000;
+  // resuming is castor preparing the cast again from position to resume a pauseless device, until the device says it plays.
+  // Upstream proposal: how castor holds a device that has no pause of its own.
+  bool resuming = 1001;
 }
 
 message Ended {

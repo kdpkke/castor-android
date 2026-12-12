@@ -3,6 +3,7 @@ package cast
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -47,6 +48,11 @@ type cast struct {
 	publisher output.Publisher
 	// seeks reaches the attempt playing, and waits while none does.
 	seeks chan recovery.Seek
+	// steering is held across each of the viewer's seeks and presses, so recovery is asked for the attempt they pressed last.
+	steering sync.Mutex
+	// parked is where the viewer paused a device that has no pause of its own: castor stopped it there, and prepares
+	// the cast again from there once they resume. Guarded by steering.
+	parked *time.Duration
 }
 
 // newCast awaits its device for undriven, and no longer than parent lasts; lending it one starts the cast.

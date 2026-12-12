@@ -98,6 +98,7 @@ func (s *session) Play(ctx context.Context, playback device.Playback) error {
 	set := func() error {
 		return retryTransportLocked(ctx, func() error { return s.action(ctx, "SetAVTransportURI", setURI) })
 	}
+	handing := time.Now()
 	err = set()
 	stopped := false
 	// A renderer may refuse a new stream while paused, so it is stopped first.
@@ -105,7 +106,8 @@ func (s *session) Play(ctx context.Context, playback device.Playback) error {
 		stopped = true
 		err = set()
 	}
-	slog.InfoContext(ctx, "dlna handover", "phase", "SetAVTransportURI", "device", s.name(), "stop_for_transition", stopped, "error", err)
+	slog.InfoContext(ctx, "dlna handover", "phase", "SetAVTransportURI", "device", s.name(), "stop_for_transition", stopped,
+		"elapsed", time.Since(handing).Round(time.Millisecond), "error", err)
 	if err != nil {
 		return fmt.Errorf("setting transport URI: %w", err)
 	}
@@ -119,15 +121,13 @@ func (s *session) Play(ctx context.Context, playback device.Playback) error {
 		seekable: playback.Duration() > 0 && (file || playback.Play.GetPlaylist() != nil || playback.Play.GetProgressive().GetRuntime().GetSeek() == mediav1.DeviceCommand_Play_Runtime_SEEK_TIME),
 	})
 
-	play := &struct {
-		InstanceID string
-		Speed      string
-	}{"0", "1"}
 	started, attempts := time.Now(), 0
 	playAction := func(ctx context.Context) error {
 		attempts++
-		err := s.action(ctx, "Play", play)
-		slog.InfoContext(ctx, "dlna play", "device", s.name(), "attempt", attempts, "error", err)
+		sent := time.Now()
+		err := s.sendPlay(ctx, playback.URL)
+		slog.InfoContext(ctx, "dlna play", "device", s.name(), "attempt", attempts,
+			"elapsed", time.Since(sent).Round(time.Millisecond), "error", err)
 		return err
 	}
 	err = retryTransportLocked(ctx, func() error { return playAction(ctx) })
@@ -270,7 +270,12 @@ func shownCaption(captions []*mediav1.DeviceCommand_Caption) *mediav1.DeviceComm
 }
 
 func (s *session) Pause(ctx context.Context) error {
-	if err := s.action(ctx, "Pause", &struct{ InstanceID string }{"0"}); err != nil {
+	err := s.action(ctx, "Pause", &struct{ InstanceID string }{"0"})
+	// A renderer without Pause, as Gigaset's speakers, answers it as an action it does not have: castor holds it another way.
+	if upnpError(err, invalidAction) || upnpError(err, optionalActionNotImplemented) {
+		err = fmt.Errorf("%w: %w", device.ErrUnsupportedControl, err)
+	}
+	if err != nil {
 		return fmt.Errorf("pausing playback: %w", err)
 	}
 	return nil
@@ -302,9 +307,12 @@ func retryTransportLocked(ctx context.Context, do func() error) error {
 
 // AVTransport error codes.
 const (
-	actionFailed          = 501
-	transitionUnavailable = 701
-	transportLocked       = 705
+	// invalidAction and optionalActionNotImplemented are a renderer without the action it was asked.
+	invalidAction                = 401
+	actionFailed                 = 501
+	optionalActionNotImplemented = 602
+	transitionUnavailable        = 701
+	transportLocked              = 705
 )
 
 func upnpError(err error, code int) bool {
@@ -316,12 +324,20 @@ func upnpError(err error, code int) bool {
 func (s *session) action(ctx context.Context, name string, request any) error {
 	ctx, cancel := context.WithTimeout(ctx, actionTimeout)
 	defer cancel()
+	return s.perform(ctx, name, request)
+}
+
+// perform sends one action for as long as ctx allows, recording how long the renderer took to answer it.
+func (s *session) perform(ctx context.Context, name string, request any) error {
+	sent := time.Now()
 	err := s.transport.SOAPClient.PerformActionCtx(
 		ctx, s.transport.Service.ServiceType, name, request, nil)
 	// goupnp formats HTTP errors with %v, so preserve the context cause structurally.
 	if err != nil && ctx.Err() != nil {
-		return errors.Join(err, context.Cause(ctx))
+		err = errors.Join(err, context.Cause(ctx))
 	}
+	slog.DebugContext(ctx, "dlna action", "device", s.name(), "action", name,
+		"elapsed", time.Since(sent).Round(time.Millisecond), "error", err)
 	return err
 }
 
@@ -416,6 +432,7 @@ func (s *session) Stop(ctx context.Context) error {
 	uri, err := s.currentURI(asking)
 	cancel()
 	if err == nil && uri != "" && uri != played.uri {
+		slog.DebugContext(ctx, "the renderer plays a stream castor did not hand it, so castor does not stop it", "device", s.name())
 		return nil
 	}
 	return s.stop(ctx)

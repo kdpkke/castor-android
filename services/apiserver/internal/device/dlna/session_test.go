@@ -72,10 +72,12 @@ func TestAPlayTimeoutNeedsConfirmationOfTheRequestedStream(t *testing.T) {
 		wantRetry        int
 		wantError        string
 		firstPlayTime    time.Duration
-		status           string
-		direct           bool
-		cancelAt         string
-		want             bool
+		// playAfter is a Play the renderer answers late, as when the viewer confirms a prompt on its screen.
+		playAfter time.Duration
+		status    string
+		direct    bool
+		cancelAt  string
+		want      bool
 	}{
 		{name: "acknowledged", want: true},
 		{name: "direct acknowledged and playing", direct: true, state: "PLAYING", uri: target, want: true},
@@ -91,6 +93,10 @@ func TestAPlayTimeoutNeedsConfirmationOfTheRequestedStream(t *testing.T) {
 		{name: "701 bounded waiting", playFaults: 1, state: "TRANSITIONING", wantError: "deadline exceeded"},
 		{name: "701 budget includes first Play", playFaults: 1, firstPlayTime: 7 * time.Second, state: "TRANSITIONING", wantError: "deadline exceeded"},
 		{name: "playing despite timeout", play: "timeout", state: "PLAYING", uri: target, want: true},
+		// The LG webOS 5 prompt: Play stays unanswered until the viewer presses OK, past the action deadline.
+		{name: "held Play answered once the viewer confirms", playAfter: 25 * time.Second, state: "STOPPED", uri: target, want: true},
+		{name: "held Play while the renderer starts the stream", play: "timeout", state: "PLAYING", uri: target,
+			states: []string{"STOPPED", "STOPPED", "STOPPED", "STOPPED", "STOPPED", "STOPPED", "STOPPED", "STOPPED", "STOPPED"}, want: true},
 		{name: "still stopped", play: "timeout", state: "STOPPED", uri: target},
 		{name: "still buffering", play: "timeout", state: "TRANSITIONING", uri: target},
 		{name: "playing another stream", play: "timeout", state: "PLAYING", uri: target + "-old"},
@@ -122,6 +128,12 @@ func TestAPlayTimeoutNeedsConfirmationOfTheRequestedStream(t *testing.T) {
 						plays++
 						if plays == 1 && tt.firstPlayTime > 0 {
 							time.Sleep(tt.firstPlayTime)
+						}
+						// A renderer answering late answers only a request still waiting for it.
+						select {
+						case <-time.After(tt.playAfter):
+						case <-r.Context().Done():
+							return nil, r.Context().Err()
 						}
 					}
 					if action == "Play" && tt.play == "timeout" || action == tt.query {
@@ -187,8 +199,8 @@ func TestAPlayTimeoutNeedsConfirmationOfTheRequestedStream(t *testing.T) {
 						t.Fatalf("Play() = %v, want preserved SOAP fault", err)
 					}
 				}
-				if got := time.Since(started); got > 2*actionTimeout {
-					t.Errorf("Play took %v, want at most two bounded actions", got)
+				if got := time.Since(started); got > heldPlayPatience+2*actionTimeout {
+					t.Errorf("Play took %v, want at most a held Play and one bounded confirmation", got)
 				}
 				if tt.playFaults > 0 {
 					return
@@ -202,7 +214,7 @@ func TestAPlayTimeoutNeedsConfirmationOfTheRequestedStream(t *testing.T) {
 				if plays != 1 {
 					t.Errorf("sent Play %d times, want once", plays)
 				}
-				if !tt.direct && (tt.play == "" || tt.play == "refused" || tt.play == "fault" || tt.cancelAt == "Play") && queries != 0 {
+				if !tt.direct && (tt.play == "" && tt.playAfter <= actionTimeout || tt.play == "refused" || tt.play == "fault" || tt.cancelAt == "Play") && queries != 0 {
 					t.Errorf("queried %d times without an ambiguous timeout", queries)
 				}
 			})
@@ -408,6 +420,22 @@ func TestARendererThatTakesANewStreamOnlyOnceStoppedIsStoppedFirst(t *testing.T)
 	}
 	if want := []string{"SetAVTransportURI", "Stop", "SetAVTransportURI", "Play"}; !slices.Equal(actions, want) {
 		t.Fatalf("actions %v, want %v", actions, want)
+	}
+}
+
+func TestAPauseTheRendererDoesNotHaveIsRefusedAsUnsupported(t *testing.T) {
+	for code, unsupported := range map[string]bool{"401": true, "602": true, "701": false} {
+		client := soap.NewSOAPClient(url.URL{Scheme: "http", Host: "192.0.2.10", Path: "/control"})
+		client.HTTPClient.Transport = actionTransport(func(*http.Request) (*http.Response, error) {
+			// Gigaset's speakers answer Pause with 401 Invalid Action, every time.
+			body := `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><s:Fault><faultcode>s:Client</faultcode><faultstring>UPnPError</faultstring><detail><UPnPError xmlns="urn:schemas-upnp-org:control-1-0"><errorCode>` + code + `</errorCode><errorDescription>Refused</errorDescription></UPnPError></detail></s:Fault></s:Body></s:Envelope>`
+			return &http.Response{StatusCode: http.StatusInternalServerError, Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body))}, nil
+		})
+		s := &session{transport: goupnp.ServiceClient{SOAPClient: client, Service: &goupnp.Service{ServiceType: "urn:schemas-upnp-org:service:AVTransport:1"}}}
+		err := s.Pause(t.Context())
+		if err == nil || errors.Is(err, device.ErrUnsupportedControl) != unsupported {
+			t.Errorf("Pause answered %s = %v, want unsupported %v", code, err, unsupported)
+		}
 	}
 }
 

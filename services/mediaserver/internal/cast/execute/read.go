@@ -42,7 +42,10 @@ func (s *preparation) read(work string, program media.Program) (*buffered, error
 		stop()
 		return nil, err
 	}
-	facts := measure(ctx, "the source this cast buffers", s.Probes.Source(program, source.ProbeInputs()))
+	facts, known := measuredAtResolution(ctx, "the source this cast buffers", program)
+	if !known {
+		facts = measure(ctx, "the source this cast buffers", s.Probes.Source(program, source.ProbeInputs()))
+	}
 	program = aligned(program, facts.probe.InputStarts)
 	if source, err = encoding.NewProgramSource(program, s.attempt.Fetch, s.Binary, s.InputArgs); err != nil {
 		stop()
@@ -50,6 +53,8 @@ func (s *preparation) read(work string, program media.Program) (*buffered, error
 	}
 
 	floor, err := codec.Floor(ctx, codec.Inputs{
+		// Only whether the device plays a picture at all is read here: a speaker's buffer keeps the sound alone.
+		Caps:           s.capabilities,
 		Probe:          facts.probe,
 		Measured:       facts.measured,
 		Into:           encoding.SpoolFormat,
@@ -104,7 +109,7 @@ func (s *preparation) read(work string, program media.Program) (*buffered, error
 		offset := *facts.probe.VideoStartOffset + program.Offsets[track.Input]
 		videoOffset = &offset
 	}
-	expected := facts.probe.RequiredTracks().Or(s.attempt.Program.RequiredTracks())
+	expected := shown(facts.probe.RequiredTracks().Or(s.attempt.Program.RequiredTracks()), s.capabilities)
 	return &buffered{reader: reader, transcript: transcript, expected: expected, captionVideoOffset: videoOffset, live: live}, nil
 }
 

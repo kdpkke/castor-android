@@ -10,6 +10,7 @@ import (
 
 // Floor plans read-once encoding: which halves produce vs. pass through.
 func Floor(ctx context.Context, in Inputs) (Plan, error) {
+	in.pictureless = !in.Caps.PlaysPicture()
 	if in.PreserveSource {
 		return originalTracks(in, videoCarriageRefusals, audioCarriageRefusals)
 	}
@@ -23,7 +24,7 @@ func Floor(ctx context.Context, in Inputs) (Plan, error) {
 
 // Video half: stream copy or floor codec under VBV cap, scaled to ceiling.
 func floorVideoTrack(ctx context.Context, in Inputs) (Track[VideoEncode], []Reason, error) {
-	if in.Measured && !in.Probe.HasVideo() {
+	if !hasPicture(in) {
 		return OmitVideo(), nil, nil
 	}
 	refused := refuse(videoCarriageRefusals, in)

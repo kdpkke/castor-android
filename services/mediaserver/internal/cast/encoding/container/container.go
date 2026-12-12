@@ -28,6 +28,8 @@ type Format struct {
 	Tuning Tuning
 	// DolbyVisionEntry marks a Dolby Vision copy dvh1 rather than hvc1, for a player that reads it only there.
 	DolbyVisionEntry bool
+	// Sounds is the only audio a sound-only container carries; it carries no picture. Empty for any other container.
+	Sounds []media.Codec
 	// Segments is the content type a segmented delivery is cut into.
 	Segments string
 }
@@ -67,7 +69,21 @@ var formats = map[string]Format{
 			Output:   ffmpeg.StdoutPipe,
 		},
 	},
+	media.ADTS: {
+		ContentType: media.ADTS, Extension: ".aac", Muxer: ffmpeg.FormatADTS, Delivery: DeliverStream,
+		Sounds: []media.Codec{media.CodecAAC},
+		Tuning: Tuning{Args: []string{"-flush_packets", "1"}, Output: ffmpeg.StdoutPipe},
+	},
+	media.WAV: {
+		// Piped, the muxer cannot go back for the sizes, so it leaves them unknown, as a streaming reader expects.
+		ContentType: media.WAV, Extension: ".wav", Muxer: ffmpeg.FormatWAV, Delivery: DeliverStream,
+		Sounds: []media.Codec{media.CodecPCMS16LE},
+		Tuning: Tuning{Args: []string{"-flush_packets", "1"}, Output: ffmpeg.StdoutPipe},
+	},
 }
+
+// SoundOnly is a container that carries no picture.
+func (f Format) SoundOnly() bool { return len(f.Sounds) > 0 }
 
 // For is the format castor produces for contentType, ok false for one it cannot.
 func For(contentType string) (Format, bool) {

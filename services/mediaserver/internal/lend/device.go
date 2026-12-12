@@ -3,6 +3,8 @@ package lend
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -17,7 +19,7 @@ import (
 	"github.com/stupside/castor/services/mediaserver/internal/wire"
 )
 
-// ErrNotPlaying refuses a pause before the device took a stream.
+// ErrNotPlaying refuses castor's own pause, or a seek, before the device took a stream.
 var ErrNotPlaying = errors.New("the device plays no stream yet")
 
 // ErrNotNative refuses a seek the device cannot make within the stream it plays, so castor prepares one from there.
@@ -77,6 +79,9 @@ type Device struct {
 	caps  media.Capabilities
 	left  func()
 	heard func(*castorv1.Playhead)
+	// unpaused hears the viewer's pause, pressed while the device had no stream, that the device could not make
+	// on the stream handed: it has no pause of its own, and the cast makes one another way.
+	unpaused func()
 
 	// mu is held across pause and resume presses, so the viewer's and castor's never interleave.
 	mu sync.Mutex
@@ -91,13 +96,19 @@ type Device struct {
 	original bool
 	// askedAt is the last time anyone asked where the device plays, saidAt the last it answered.
 	askedAt, saidAt time.Time
+	// pressed is the viewer's last pause or resume pressed while the device had no stream, as while castor prepares
+	// one from where they moved the cast, or a renderer keeps Play waiting; the next stream handed takes it.
+	pressed *bool
+	// pauseless is a device that refused a pause as a control it does not have; no later pause is pressed.
+	pauseless bool
 }
 
 var _ execute.Device = (*Device)(nil)
 
-// NewDevice plays on the device at the end of line, telling heard where it plays in the whole media.
-func NewDevice(line *Line, caps media.Capabilities, left func(), heard func(*castorv1.Playhead)) *Device {
-	return &Device{line: line, caps: caps, left: left, heard: heard, moves: lentDevice()}
+// NewDevice plays on the device at the end of line, telling heard where it plays in the whole media, and
+// unpaused when the viewer's pause, held for the stream castor handed next, is one the device cannot make.
+func NewDevice(line *Line, caps media.Capabilities, left func(), heard func(*castorv1.Playhead), unpaused func()) *Device {
+	return &Device{line: line, caps: caps, left: left, heard: heard, unpaused: unpaused, moves: lentDevice()}
 }
 
 // Play points the device at a stream, which plays whatever pause came before.
@@ -116,6 +127,23 @@ func (d *Device) Play(ctx context.Context, p execute.Playback) error {
 	d.changes++
 	d.begins, d.runtime, d.saidAt = p.Begins, p.Stream.Length(), time.Time{}
 	_, d.original = p.Stream.(execute.Source)
+	if pressed := d.pressed; pressed != nil {
+		d.pressed = nil
+		// The viewer's press is newer than the stream it waited for, so it holds the stream that came.
+		if *pressed {
+			err := d.done(ctx, press(true))
+			slog.InfoContext(ctx, "the viewer's pause, pressed while the device had no stream, is pressed on the stream handed", "error", err)
+			switch {
+			case err == nil:
+				d.changes++
+				d.hold(ctx, Viewer)
+			case errors.Is(err, media.ErrUnsupported):
+				d.pauseless = true
+				// The cast's own pause moves the device off this stream, so it is made once Play has returned.
+				go d.unpaused()
+			}
+		}
+	}
 	return nil
 }
 
@@ -176,12 +204,37 @@ func (d *Device) AwaitEnd(ctx context.Context) error {
 	return err
 }
 
-// Reload leaves the stream the device plays behind until the next Play, as when the viewer moved the cast.
-func (d *Device) Reload() {
+// Reload leaves the stream the device plays behind until the next Play, as when the viewer moved the cast to at.
+func (d *Device) Reload(at time.Duration) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.leaveStream()
 	d.changes++
+	d.begins, d.at, d.saidAt = at, 0, time.Time{}
+}
+
+// Where is where in the whole media the device plays, or where it is moved to while castor prepares a stream from there.
+func (d *Device) Where() time.Duration {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.saidAt.IsZero() {
+		// A device that has not said where it plays in the stream it was handed is at that stream's start.
+		return d.begins
+	}
+	at := d.at
+	// The device said where it played up to a second ago, and has played on since unless someone holds it.
+	if d.moves.Is(playing) {
+		at += time.Since(d.saidAt)
+		if d.runtime > 0 {
+			at = min(at, d.runtime)
+		}
+	}
+	return d.begins + at
+}
+
+// Stop ends the stream the device plays, as castor holds a device that has no pause of its own.
+func (d *Device) Stop(ctx context.Context) error {
+	return d.done(ctx, &mediav1.DeviceCommand_Call{Operation: &mediav1.DeviceCommand_Call_Stop{Stop: &mediav1.DeviceCommand_Stop{}}})
 }
 
 // handStream is a stream handed, which plays whatever pause came before.
@@ -212,12 +265,23 @@ func (d *Device) streaming() bool { return !d.moves.Is(noStream) }
 func (d *Device) Pause(ctx context.Context) error  { return d.Hold(ctx, Castor, true) }
 func (d *Device) Resume(ctx context.Context) error { return d.Hold(ctx, Castor, false) }
 
+// errPauseless refuses a pause on a device that refused one before as a control it does not have.
+var errPauseless = fmt.Errorf("%w: the device refused a pause before", media.ErrUnsupported)
+
 // Hold sets or ends by's pause, pressing the device when that changes whether it should be paused.
 func (d *Device) Hold(ctx context.Context, by Holder, held bool) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if !d.streaming() {
-		return ErrNotPlaying
+		if by != Viewer {
+			return ErrNotPlaying
+		}
+		if held && d.pauseless {
+			return errPauseless
+		}
+		d.pressed = &held
+		slog.InfoContext(ctx, "the viewer's press waits for the stream castor hands next", "pause", held)
+		return nil
 	}
 	holders := d.holders &^ by
 	if held {
@@ -228,7 +292,11 @@ func (d *Device) Hold(ctx context.Context, by Holder, held bool) error {
 		holders &^= deviceRemote
 	}
 	if pause := holders != 0; pause != (d.holders != 0) {
+		if pause && d.pauseless {
+			return errPauseless
+		}
 		if err := d.done(ctx, press(pause)); err != nil {
+			d.pauseless = d.pauseless || pause && errors.Is(err, media.ErrUnsupported)
 			return err
 		}
 		d.changes++
@@ -338,7 +406,7 @@ func (d *Device) publish() {
 	if !d.streaming() || d.saidAt.IsZero() {
 		return
 	}
-	head := &castorv1.Playhead{Position: durationpb.New(d.begins + d.at), Paused: d.moves.Is(held)}
+	head := &castorv1.Playhead{Position: durationpb.New(d.begins + d.at), Paused: d.moves.Is(held), Pauseless: d.pauseless}
 	if d.runtime > 0 {
 		head.Duration = durationpb.New(d.begins + d.runtime)
 	}

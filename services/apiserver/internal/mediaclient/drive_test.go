@@ -4,9 +4,11 @@ package mediaclient_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -281,6 +283,33 @@ func TestAPositionIsAnsweredWithWhetherTheViewerHoldsTheDevice(t *testing.T) {
 	}
 	if got := taken(t, m.answered).GetPosition(); got.GetAt().AsDuration() != 42*time.Second || !got.GetPaused() {
 		t.Errorf("the position was answered %v, want 42s held by the viewer", got)
+	}
+}
+
+// pauselessDevice is a lent device with no pause of its own, as a renderer that answers Pause with UPnP 401.
+type pauselessDevice struct {
+	*lentDevice
+}
+
+func (*pauselessDevice) Pause(context.Context) error {
+	return fmt.Errorf("pausing playback: %w: UPnPError 401 Invalid Action", device.ErrUnsupportedControl)
+}
+
+func TestAPauseTheDeviceDoesNotHaveIsAnsweredUnsupportedAndAStopIsDone(t *testing.T) {
+	call := func(c *mediav1.DeviceCommand_Call) *mediav1.DeviceCommand {
+		return &mediav1.DeviceCommand{Command: &mediav1.DeviceCommand_Call_{Call: c}}
+	}
+	c, m := serve(t,
+		call(&mediav1.DeviceCommand_Call{Id: "pause", Operation: &mediav1.DeviceCommand_Call_Pause{Pause: &mediav1.DeviceCommand_Pause{}}}),
+		call(&mediav1.DeviceCommand_Call{Id: "stop", Operation: &mediav1.DeviceCommand_Call_Stop{Stop: &mediav1.DeviceCommand_Stop{}}}))
+	if _, driven := cast(t, c, &pauselessDevice{lentDevice: newLentDevice()}); driven != nil {
+		t.Errorf("the drive ended with %v", driven)
+	}
+	if got := taken(t, m.answered).GetError().GetUnsupported(); !strings.Contains(got.GetCause(), "401") {
+		t.Errorf("the pause was answered unsupported as %v, want the device's own account", got)
+	}
+	if got := taken(t, m.answered); got.GetDone() == nil {
+		t.Errorf("the stop was answered %v, want it done", got)
 	}
 }
 

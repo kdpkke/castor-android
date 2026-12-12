@@ -6,8 +6,11 @@ import (
 	"testing/synctest"
 	"time"
 
+	"google.golang.org/protobuf/types/known/durationpb"
+
 	mediav1 "github.com/stupside/castor/gen/castor/media/v1"
 	castorv1 "github.com/stupside/castor/gen/castor/v1"
+	"github.com/stupside/castor/internal/latest"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/execute"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/recovery"
 	"github.com/stupside/castor/services/mediaserver/internal/lend"
@@ -34,8 +37,9 @@ func TestASeekMovesTheOriginalFileOnTheDeviceAndPreparesAnyOtherStreamAgain(t *t
 				line.Answer(&mediav1.AnswerRequest{CommandId: call.GetId(), Answer: &mediav1.AnswerRequest_Done_{Done: &mediav1.AnswerRequest_Done{}}})
 			}
 		}()
-		d := lend.NewDevice(line, media.Capabilities{}, func() {}, func(*castorv1.Playhead) {})
+		d := lend.NewDevice(line, media.Capabilities{}, func() {}, func(*castorv1.Playhead) {}, func() {})
 		c := &cast{ctx: t.Context(), seeks: make(chan recovery.Seek, 1)}
+		c.now = latest.New(view{status: &castorv1.CastStatus{State: &castorv1.CastStatus_Casting{Casting: &castorv1.CastingStatus{Attempt: 1}}}})
 		c.device.Store(d)
 		ctx := t.Context()
 		at := &url.URL{Scheme: "http", Host: "castor"}
@@ -60,6 +64,72 @@ func TestASeekMovesTheOriginalFileOnTheDeviceAndPreparesAnyOtherStreamAgain(t *t
 		}
 		if got := <-moved; got != 5*time.Minute || len(sought) != 0 {
 			t.Errorf("the attempt was moved to %v and the device sought %d times, want the attempt prepared again at 5m", got, len(sought))
+		}
+	})
+}
+
+// On an LG C2 in Optimized mode, a seek left the playhead where the cast played before it for the 7 to 11 s castor
+// took to prepare the stream again: the controls showed that position, and a +10 s pressed meanwhile counted from it.
+func TestACastPreparedAgainFromASeekShowsWhereTheViewerMovedItUntilTheDeviceSaysWhereItPlays(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		line := lend.NewLine()
+		t.Cleanup(line.Leave)
+		go func() {
+			for {
+				var cmd *mediav1.DeviceCommand
+				select {
+				case cmd = <-line.Outbox():
+				case <-line.Done():
+					return
+				}
+				call := cmd.GetCall()
+				answer := &mediav1.AnswerRequest{CommandId: call.GetId(), Answer: &mediav1.AnswerRequest_Done_{Done: &mediav1.AnswerRequest_Done{}}}
+				if call.GetPosition() != nil {
+					answer.Answer = &mediav1.AnswerRequest_Position_{Position: &mediav1.AnswerRequest_Position{At: durationpb.New(30 * time.Second)}}
+				}
+				line.Answer(answer)
+			}
+		}()
+		c := &cast{ctx: t.Context(), seeks: make(chan recovery.Seek)}
+		c.now = latest.New(view{status: &castorv1.CastStatus{State: &castorv1.CastStatus_Casting{Casting: &castorv1.CastingStatus{Attempt: 1}}}})
+		d := lend.NewDevice(line, media.Capabilities{}, func() {}, c.heard, func() {})
+		c.device.Store(d)
+		// Recovery takes each move the cast asks for, leaving the device's stream behind.
+		go func() {
+			for {
+				select {
+				case s := <-c.seeks:
+					s.Leaving()
+					s.Accepted <- nil
+				case <-line.Done():
+					return
+				}
+			}
+		}()
+		head := func() *castorv1.Playhead {
+			now, _ := c.now.Load()
+			return now.status.GetCasting().GetPlayhead()
+		}
+		ctx := t.Context()
+		at := &url.URL{Scheme: "http", Host: "castor"}
+
+		_ = d.Play(ctx, execute.Playback{URL: at, Stream: execute.Served{ContentType: media.MPEGTS, Runtime: &execute.Runtime{Length: time.Hour}}})
+		d.Position(ctx)
+		if err := c.seek(ctx, 5*time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		if h := head(); h.GetPosition().AsDuration() != 5*time.Minute || h.GetDuration().AsDuration() != time.Hour || h.GetPaused() || h.GetResuming() {
+			t.Errorf("while castor prepares the cast again the playhead shows %v, want 5m of the hour", h)
+		}
+		// The device still plays the stream it was moved off: what it says of that stream is not where the cast is.
+		d.Position(ctx)
+		if h := head(); h.GetPosition().AsDuration() != 5*time.Minute {
+			t.Errorf("the device's position in the stream it was moved off moved the playhead to %v, want 5m", h.GetPosition().AsDuration())
+		}
+		_ = d.Play(ctx, execute.Playback{URL: at, Stream: execute.Served{ContentType: media.MPEGTS, Runtime: &execute.Runtime{Length: 55 * time.Minute}}, Begins: 5 * time.Minute})
+		d.Position(ctx)
+		if h := head(); h.GetPosition().AsDuration() != 5*time.Minute+30*time.Second || h.GetDuration().AsDuration() != time.Hour {
+			t.Errorf("the device handed the stream from 5m and 30s into it shows %v, want 5m30s of the hour", h)
 		}
 	})
 }

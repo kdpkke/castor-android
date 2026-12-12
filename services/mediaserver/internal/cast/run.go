@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"google.golang.org/protobuf/types/known/durationpb"
+
 	castorv1 "github.com/stupside/castor/gen/castor/v1"
 	"github.com/stupside/castor/internal/awake"
 	"github.com/stupside/castor/internal/settings"
@@ -44,6 +46,16 @@ func (c *cast) seek(ctx context.Context, at time.Duration) error {
 	if c.ctx.Err() != nil {
 		return errEnded
 	}
+	c.steering.Lock()
+	defer c.steering.Unlock()
+	if c.parked != nil {
+		// A cast castor stopped for the viewer's pause stays stopped where they move it.
+		if err := c.move(ctx, at, true); err != nil {
+			return err
+		}
+		c.park(at)
+		return nil
+	}
 	if d := c.device.Load(); d != nil {
 		err := d.Seek(ctx, at)
 		if err == nil {
@@ -53,10 +65,29 @@ func (c *cast) seek(ctx context.Context, at time.Duration) error {
 			slog.InfoContext(ctx, "the device did not seek within its stream, so castor prepares one from there", "at", at, "error", err)
 		}
 	}
+	if err := c.move(ctx, at, false); err != nil {
+		return err
+	}
+	c.moving(at)
+	return nil
+}
+
+// moving has the playhead at at while castor prepares the cast again from there: the device says nothing of that
+// stream until it is handed it, and what it said of the stream it left is not where the cast plays. A resumed cast
+// moved before its device plays is still being resumed.
+func (c *cast) moving(at time.Duration) {
+	now, _ := c.now.Load()
+	was := now.status.GetCasting().GetPlayhead()
+	head := &castorv1.Playhead{Position: durationpb.New(at), Duration: was.GetDuration(), Pauseless: was.GetPauseless(), Resuming: was.GetResuming()}
+	c.heard(head)
+}
+
+// move has recovery prepare the cast again from at, and, held, start it only once a move that is not held comes.
+func (c *cast) move(ctx context.Context, at time.Duration, held bool) error {
 	accepted := make(chan error, 1)
 	select {
 	// Recovery leaves the device before it starts the next attempt, so that attempt's Play always comes after.
-	case c.seeks <- recovery.Seek{At: at, Accepted: accepted, Leaving: func() { c.device.Load().Reload() }}:
+	case c.seeks <- recovery.Seek{At: at, Hold: held, Accepted: accepted, Leaving: func() { c.device.Load().Reload(at) }}:
 	default:
 		if c.ctx.Err() != nil {
 			return errEnded

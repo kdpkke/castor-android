@@ -495,7 +495,10 @@ func (x *DescribeResponse) GetOriginalContentTypes() []string {
 }
 
 type ListDevicesRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// device_id names the device the asker looks for, by the id a cast's target gives it, or is empty for every device.
+	// A server that saw that device lately may answer at once with what it saw then, rather than search again.
+	DeviceId      string `protobuf:"bytes,1000,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -528,6 +531,13 @@ func (x *ListDevicesRequest) ProtoReflect() protoreflect.Message {
 // Deprecated: Use ListDevicesRequest.ProtoReflect.Descriptor instead.
 func (*ListDevicesRequest) Descriptor() ([]byte, []int) {
 	return file_castor_v1_device_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *ListDevicesRequest) GetDeviceId() string {
+	if x != nil {
+		return x.DeviceId
+	}
+	return ""
 }
 
 type ListDevicesResponse struct {
@@ -882,8 +892,9 @@ const file_castor_v1_device_proto_rawDesc = "" +
 	"\x06target\x18\x01 \x01(\v2\x11.castor.v1.TargetB\x06\xbaH\x03\xc8\x01\x01R\x06target\"y\n" +
 	"\x10DescribeResponse\x12/\n" +
 	"\bfidelity\x18\x01 \x01(\x0e2\x13.castor.v1.FidelityR\bfidelity\x124\n" +
-	"\x16original_content_types\x18\x02 \x03(\tR\x14originalContentTypes\"\x14\n" +
-	"\x12ListDevicesRequest\"B\n" +
+	"\x16original_content_types\x18\x02 \x03(\tR\x14originalContentTypes\"<\n" +
+	"\x12ListDevicesRequest\x12&\n" +
+	"\tdevice_id\x18\xe8\a \x01(\tB\b\xbaH\x05r\x03(\x80\x02R\bdeviceId\"B\n" +
 	"\x13ListDevicesResponse\x12+\n" +
 	"\adevices\x18\x01 \x03(\v2\x11.castor.v1.DeviceR\adevices\"\x15\n" +
 	"\x13WatchDevicesRequest\"C\n" +

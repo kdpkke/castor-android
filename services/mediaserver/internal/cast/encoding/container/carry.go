@@ -29,6 +29,10 @@ func inBand(into Format) bool    { return into.Framing == media.FramingInBand }
 func outOfBand(into Format) bool { return into.Framing == media.FramingOutOfBand }
 
 var audioRules = []rule{
+	// A sound-only container names the one codec it frames.
+	func(c media.Codec, _ media.ProbeInfo, into Format) bool {
+		return into.SoundOnly() && !slices.Contains(into.Sounds, c)
+	},
 	// MPEG-TS writes unsupported codecs as unreadable private data.
 	func(c media.Codec, _ media.ProbeInfo, into Format) bool {
 		return inBand(into) && (c == media.CodecFLAC || c == media.CodecVorbis || isPCM(c))
@@ -44,6 +48,8 @@ var audioRules = []rule{
 }
 
 var videoRules = []rule{
+	// A sound-only container has no place for a picture.
+	func(_ media.Codec, _ media.ProbeInfo, into Format) bool { return into.SoundOnly() },
 	// MPEG-TS has a stream type for four video codecs only; any other becomes unreadable private data.
 	func(c media.Codec, _ media.ProbeInfo, into Format) bool {
 		return inBand(into) && !slices.Contains([]media.Codec{media.CodecH264, media.CodecHEVC, "mpeg2video", media.CodecMPEG4}, c)

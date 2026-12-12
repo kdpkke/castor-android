@@ -112,7 +112,11 @@ func (c *cast) lend(caps media.Capabilities) error {
 		}
 		return connect.NewError(connect.CodeFailedPrecondition, errors.New("this cast already has its device"))
 	}
-	d := lend.NewDevice(c.line, caps, func() { c.cancel(lend.ErrLenderLeft) }, c.heard)
+	d := lend.NewDevice(c.line, caps, func() { c.cancel(lend.ErrLenderLeft) }, c.heard, func() {
+		if err := c.hold(c.ctx, true); err != nil {
+			slog.WarnContext(c.ctx, "the viewer's pause could not be made", "error", err)
+		}
+	})
 	c.device.Store(d)
 	go c.run(d)
 	return nil

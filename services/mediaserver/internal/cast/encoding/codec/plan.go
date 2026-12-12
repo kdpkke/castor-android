@@ -40,6 +40,8 @@ type Inputs struct {
 	Encoders Encoders
 	// Software plans without hardware encoders.
 	Software bool
+	// pictureless is a device that plays no picture, read once from all its formats before Served weighs them one by one.
+	pictureless bool
 }
 
 // Plan is the complete codec plan for an FFmpeg encode; Refusals explain why it is not a copy.
@@ -71,6 +73,7 @@ func Served(ctx context.Context, in Inputs) (result Plan, err error) {
 			err = fmt.Errorf("%w: %w", media.ErrNativeIncompatible, err)
 		}
 	}()
+	in.pictureless = !in.Caps.PlaysPicture()
 	if len(in.Caps.Formats) > 0 {
 		var best Plan
 		var bestStanding standing

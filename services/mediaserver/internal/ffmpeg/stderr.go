@@ -15,6 +15,9 @@ import (
 // stderrTailCapacity bounds the retained complaints; only the last few ever reach a message.
 const stderrTailCapacity = 32
 
+// connectionLines bounds the connection lines one process logs: a live read opens every segment anew.
+const connectionLines = 48
+
 type Evidence struct {
 	// ExitStatus is the process exit code (noExitStatus = not reaped or castor killed it).
 	ExitStatus int
@@ -33,6 +36,14 @@ func isComplaint(line string) bool {
 	})
 }
 
+// isConnection is a line in which ffmpeg opens a connection to its source, said at -loglevel verbose:
+// when each began, and how many there were, tells an origin slow to answer from a file read in pieces.
+func isConnection(line string) bool {
+	return slices.ContainsFunc([]string{"[tcp @ ", "[tls @ ", "[http @ ", "[https @ "}, func(context string) bool {
+		return strings.Contains(line, context)
+	})
+}
+
 // Evidence collects what the process left behind (read after Wait for complete status).
 func (p *Process) Evidence() Evidence {
 	return Evidence{
@@ -48,13 +59,22 @@ const stderrLineBuffer = 16 << 10
 // drainStderr reads stderr line by line into the tail and the marker watch; it must read to EOF.
 func drainStderr(ctx context.Context, r io.Reader, tail *ringTail, markers *markerWatch) {
 	buffered := bufio.NewReaderSize(r, stderrLineBuffer)
+	connections := 0
 	for {
 		chunk, err := buffered.ReadSlice('\n')
 		if line := strings.TrimRight(string(chunk), "\r\n"); line != "" {
 			tail.Observe(line)
 			markers.Observe(line)
-			if isComplaint(line) {
+			switch {
+			case isComplaint(line):
 				slog.DebugContext(ctx, "ffmpeg", "line", line)
+			case isConnection(line):
+				connections++
+				if connections <= connectionLines {
+					slog.DebugContext(ctx, "ffmpeg connection", "line", line)
+				} else if connections == connectionLines+1 {
+					slog.DebugContext(ctx, "ffmpeg opened more connections than are logged", "logged", connectionLines)
+				}
 			}
 		}
 		switch {

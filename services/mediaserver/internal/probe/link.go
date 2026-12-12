@@ -29,12 +29,15 @@ type linkProber struct {
 func (p linkProber) Probe(ctx context.Context) (media.ProbeInfo, media.Reach, error) {
 	l := p.link
 	slog.DebugContext(ctx, "running ffprobe", "host", l.URL.Host)
+	began := time.Now()
 	info, reach, err := pass{
 		ffprobePath: p.ffprobePath,
 		budget:      p.timeout,
 		inputArgs:   l.Args,
 		input:       l.URL.String(),
 	}.run(ctx)
+	// How long the origin took to answer: every later opening of a slow one costs as much again.
+	slog.DebugContext(ctx, "ffprobe answered", "host", l.URL.Host, "took", time.Since(began).Round(time.Millisecond), "failed", err != nil)
 	if err != nil {
 		return media.ProbeInfo{}, reach, err
 	}

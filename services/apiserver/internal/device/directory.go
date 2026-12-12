@@ -21,8 +21,10 @@ import (
 	"github.com/stupside/castor/internal/settings"
 )
 
-// Discovery supplies device observations; the directory owns identity and cache rules.
-type Discovery func(context.Context) ([]Info, error)
+// Discovery supplies device observations; the directory owns identity and cache rules. wanted is the public id of the
+// device a cast looks for, which a discovery that saw it lately may answer with at once, or empty for every device as
+// it is now.
+type Discovery func(ctx context.Context, wanted string) ([]Info, error)
 
 // Directory is the devices this server reached, by the id a cast's target names them with.
 type Directory struct {
@@ -60,7 +62,7 @@ func (d *Directory) WatchDevices(ctx context.Context, _ *castorv1.WatchDevicesRe
 	missed := map[string]int{}
 	var sent *castorv1.WatchDevicesResponse
 	for first := true; ; first = false {
-		found, err := d.discover(ctx)
+		found, err := d.discover(ctx, "")
 		switch {
 		case err != nil && first:
 			return connect.NewError(connect.CodeUnavailable, fmt.Errorf("discovering devices: %w", err))
@@ -99,7 +101,7 @@ func (d *Directory) WatchDevices(ctx context.Context, _ *castorv1.WatchDevicesRe
 }
 
 func (d *Directory) ListDevices(ctx context.Context, _ *castorv1.ListDevicesRequest) (*castorv1.ListDevicesResponse, error) {
-	found, err := d.discover(ctx)
+	found, err := d.discover(ctx, "")
 	if err != nil {
 		return nil, connect.NewError(connect.CodeUnavailable, fmt.Errorf("discovering devices: %w", err))
 	}
@@ -125,7 +127,7 @@ func (d *Directory) Target(ctx context.Context, t *castorv1.Target) (Info, error
 	if info, ok := d.lookup(t.GetDeviceId()); ok {
 		return info, nil
 	}
-	if _, err := d.discover(ctx); err != nil {
+	if _, err := d.discover(ctx, t.GetDeviceId()); err != nil {
 		return Info{}, connect.NewError(connect.CodeUnavailable, fmt.Errorf("discovering devices: %w", err))
 	}
 	if info, ok := d.lookup(t.GetDeviceId()); ok {
@@ -181,7 +183,8 @@ func (d *Directory) dial(ctx context.Context, target Info) (Device, Info, error)
 	if err == nil || target.ID == "" {
 		return dev, target, err
 	}
-	if _, scanErr := d.discover(ctx); scanErr != nil {
+	// What was seen of it is stale: every device is searched for as it is now.
+	if _, scanErr := d.discover(ctx, ""); scanErr != nil {
 		return nil, target, errors.Join(err, fmt.Errorf("rediscovering device: %w", scanErr))
 	}
 	moved, ok := d.lookup(target.id())
@@ -192,10 +195,10 @@ func (d *Directory) dial(ctx context.Context, target Info) (Device, Info, error)
 	return dev, moved, err
 }
 
-func (d *Directory) discover(ctx context.Context) ([]Info, error) {
+func (d *Directory) discover(ctx context.Context, wanted string) ([]Info, error) {
 	ctx, cancel := context.WithTimeout(ctx, d.reach.Timeout)
 	defer cancel()
-	found, err := d.find(ctx)
+	found, err := d.find(ctx, wanted)
 	if err != nil {
 		return nil, err
 	}

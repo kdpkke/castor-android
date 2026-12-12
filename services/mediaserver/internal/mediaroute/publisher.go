@@ -3,6 +3,7 @@ package mediaroute
 import (
 	"context"
 	"crypto/rand"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"sync"
@@ -87,7 +88,62 @@ func (p *publication) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			<-interrupted
 		}
 	}()
-	p.handler.ServeHTTP(w, r.WithContext(ctx))
+	exchanged := &exchange{ResponseWriter: w, ctx: p.life, request: r, began: time.Now()}
+	p.handler.ServeHTTP(exchanged, r.WithContext(ctx))
+	exchanged.ended()
+}
+
+// exchange records what a device asked for and was answered, for the log a compatibility report reads: which
+// requests a renderer makes, with which headers, and what castor answered them, whichever output served them.
+type exchange struct {
+	http.ResponseWriter
+	ctx     context.Context
+	request *http.Request
+	began   time.Time
+	status  int
+	headed  time.Duration
+	bytes   int64
+}
+
+// answeredHeaders are the response headers a renderer decides on; any other is the same for every device.
+var answeredHeaders = []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges",
+	"transferMode.dlna.org", "contentFeatures.dlna.org", "TimeSeekRange.dlna.org", "Connection"}
+
+func (e *exchange) WriteHeader(code int) {
+	if e.status == 0 && code >= http.StatusOK {
+		e.status, e.headed = code, time.Since(e.began)
+		answered := make([]any, 0, 2*len(answeredHeaders))
+		for _, name := range answeredHeaders {
+			if v := e.Header().Get(name); v != "" {
+				answered = append(answered, name, v)
+			}
+		}
+		r := e.request
+		slog.InfoContext(e.ctx, "media answered", "method", r.Method, "file", r.URL.Path, "from", r.RemoteAddr,
+			"user_agent", r.UserAgent(), "range", r.Header.Get("Range"), "time_seek", r.Header.Get("TimeSeekRange.dlna.org"),
+			"status", code, "after", e.headed.Round(time.Millisecond), slog.Group("headers", answered...))
+	}
+	e.ResponseWriter.WriteHeader(code)
+}
+
+func (e *exchange) Write(b []byte) (int, error) {
+	if e.status == 0 {
+		e.WriteHeader(http.StatusOK)
+	}
+	n, err := e.ResponseWriter.Write(b)
+	e.bytes += int64(n)
+	return n, err
+}
+
+// Unwrap lets http.ResponseController reach the connection to flush and set deadlines.
+func (e *exchange) Unwrap() http.ResponseWriter { return e.ResponseWriter }
+
+func (e *exchange) ended() {
+	if e.status == 0 {
+		e.WriteHeader(http.StatusOK)
+	}
+	slog.DebugContext(e.ctx, "media request ended", "method", e.request.Method, "file", e.request.URL.Path,
+		"from", e.request.RemoteAddr, "status", e.status, "bytes", e.bytes, "lasted", time.Since(e.began).Round(time.Millisecond))
 }
 
 func (p *publication) Close() error {

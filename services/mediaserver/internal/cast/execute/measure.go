@@ -21,13 +21,36 @@ func measure(ctx context.Context, subject string, p media.Prober) facts {
 	ctx, cancel := context.WithTimeout(ctx, probeBudget)
 	defer cancel()
 
+	began := time.Now()
 	// Reach separation (refused vs. unreached) costs the same re-encode by cast time.
 	info, _, err := p.Probe(ctx)
+	// How long the subject took to answer: a slow origin answers every opening of it as slowly.
+	took := time.Since(began).Round(time.Millisecond)
 	if err != nil {
 		slog.WarnContext(ctx, "probe failed, so the cast re-encodes",
-			"subject", subject, "error", err)
+			"subject", subject, "error", err, "took", took)
+	} else {
+		slog.InfoContext(ctx, "measured", "subject", subject, "took", took)
 	}
 	return facts{probe: info, measured: err == nil}
+}
+
+// measuredAtResolution is what resolution measured of program, where that holds for reading it now: one file, opened
+// as resolution opened it, which a slow origin would take as long to answer again. A playlist was measured through
+// resolution's own copy of it, and a live edge has moved on since, so those are measured where they are read.
+func measuredAtResolution(ctx context.Context, subject string, program media.Program) (facts, bool) {
+	if len(program.Inputs) != 1 {
+		return facts{}, false
+	}
+	if fetching := program.Inputs[0].Fetching(); fetching.Segmented || fetching.Live {
+		return facts{}, false
+	}
+	info, ok := program.Measurement()
+	if !ok {
+		return facts{}, false
+	}
+	slog.InfoContext(ctx, "measured at resolution, not opened again", "subject", subject)
+	return facts{probe: info, measured: true}, true
 }
 
 // sounds is whether program's read is sure to carry sound: heard by the probe, or else declared or required by the source.

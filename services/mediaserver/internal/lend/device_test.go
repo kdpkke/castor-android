@@ -26,6 +26,10 @@ type remote struct {
 	paused  bool
 	// late, where set, holds where the device says it plays until it is closed.
 	late chan struct{}
+	// pauseless answers Pause as a control the device does not have, as Gigaset's speakers answer UPnP 401.
+	pauseless bool
+	// unpaused hears the viewer's held pause the device could not make on the stream handed.
+	unpaused chan struct{}
 }
 
 func (r *remote) device(t *testing.T, at time.Duration) *Device {
@@ -48,6 +52,11 @@ func (r *remote) device(t *testing.T, at time.Duration) *Device {
 				r.plays = append(r.plays, op.Play)
 			case *mediav1.DeviceCommand_Call_Pause:
 				r.presses = append(r.presses, "pause")
+				if r.pauseless {
+					answer.Answer = &mediav1.AnswerRequest_Error{Error: &mediav1.DeviceError{Error: &mediav1.DeviceError_Unsupported_{Unsupported: &mediav1.DeviceError_Unsupported{Cause: "UPnPError 401 Invalid Action"}}}}
+				}
+			case *mediav1.DeviceCommand_Call_Stop:
+				r.presses = append(r.presses, "stop")
 			case *mediav1.DeviceCommand_Call_Resume:
 				r.presses = append(r.presses, "resume")
 			case *mediav1.DeviceCommand_Call_Seek:
@@ -62,7 +71,91 @@ func (r *remote) device(t *testing.T, at time.Duration) *Device {
 			l.Answer(answer)
 		}
 	}()
-	return NewDevice(l, media.Capabilities{}, func() {}, func(head *castorv1.Playhead) { r.heads = append(r.heads, head) })
+	return NewDevice(l, media.Capabilities{}, func() {}, func(head *castorv1.Playhead) { r.heads = append(r.heads, head) }, func() {
+		if r.unpaused != nil {
+			r.unpaused <- struct{}{}
+		}
+	})
+}
+
+func TestADeviceWithoutAPauseOfItsOwnIsPressedForOneOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := &remote{pauseless: true}
+		d := r.device(t, 0)
+		ctx := t.Context()
+		_ = d.Play(ctx, fromAMinuteIn)
+		if err := d.Hold(ctx, Viewer, true); !errors.Is(err, media.ErrUnsupported) {
+			t.Fatalf("the viewer's pause on a device without one = %v, want %v", err, media.ErrUnsupported)
+		}
+		if err := d.Hold(ctx, Castor, true); !errors.Is(err, media.ErrUnsupported) {
+			t.Errorf("castor's own hold = %v, want %v", err, media.ErrUnsupported)
+		}
+		d.Reload(2 * time.Minute)
+		if err := d.Hold(ctx, Viewer, true); !errors.Is(err, media.ErrUnsupported) {
+			t.Errorf("the viewer's pause between streams = %v, want %v rather than a press held for the next", err, media.ErrUnsupported)
+		}
+		_ = d.Play(ctx, fromAMinuteIn)
+		d.mu.Lock()
+		state := d.moves.State()
+		d.mu.Unlock()
+		if want := []string{"play", "pause", "play"}; !slices.Equal(r.presses, want) || state != playing {
+			t.Errorf("pressed %v, the device %s; want %v, playing: a device that refused a pause is not pressed for another", r.presses, state, want)
+		}
+	})
+}
+
+func TestTheViewersHeldPauseADeviceCannotMakeIsHandedBackToTheCast(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := &remote{pauseless: true, unpaused: make(chan struct{}, 1)}
+		d := r.device(t, 0)
+		ctx := t.Context()
+		_ = d.Play(ctx, fromAMinuteIn)
+		d.Reload(2 * time.Minute)
+		if err := d.Hold(ctx, Viewer, true); err != nil {
+			t.Fatalf("the viewer's pause between streams on a device not known to lack one: %v", err)
+		}
+		if err := d.Play(ctx, fromAMinuteIn); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if len(r.unpaused) != 1 {
+			t.Errorf("the cast heard of %d pauses the device could not make, want the viewer's one", len(r.unpaused))
+		}
+	})
+}
+
+func TestTheDeviceIsWhereItSaidItPlaysOrWhereItIsMoved(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := &remote{}
+		d := r.device(t, 30*time.Second)
+		ctx := t.Context()
+		_ = d.Play(ctx, fromAMinuteIn)
+		if at := d.Where(); at != time.Minute {
+			t.Errorf("a device that has not said where it plays is at %v, want where its stream begins, 1m", at)
+		}
+		d.Position(ctx)
+		time.Sleep(5 * time.Second)
+		if at := d.Where(); at != time.Minute+35*time.Second {
+			t.Errorf("a device that said 30s into its stream 5s ago is at %v, want 1m35s", at)
+		}
+		r.paused = true
+		d.Position(ctx)
+		time.Sleep(5 * time.Second)
+		if at := d.Where(); at != time.Minute+30*time.Second {
+			t.Errorf("a device paused from its own remote is at %v, want where it said, 1m30s", at)
+		}
+		_ = d.Play(ctx, execute.Playback{URL: fromAMinuteIn.URL, Stream: fromAMinuteIn.Stream, Begins: 20 * time.Minute})
+		if at := d.Where(); at != 20*time.Minute {
+			t.Errorf("a device handed a stream from 20m, as recovery hands the next link, is at %v before it says where it plays", at)
+		}
+		d.Reload(7 * time.Minute)
+		if at := d.Where(); at != 7*time.Minute {
+			t.Errorf("a device moved to 7m is at %v", at)
+		}
+		if err := d.Stop(ctx); err != nil || r.presses[len(r.presses)-1] != "stop" {
+			t.Errorf("stopping the device: %v, pressed %v", err, r.presses)
+		}
+	})
 }
 
 // fromAMinuteIn is ninety minutes of the media handed from a minute in.
@@ -97,8 +190,8 @@ func TestANewStreamPlaysWhateverPauseCameBefore(t *testing.T) {
 		r := &remote{}
 		d := r.device(t, 0)
 		ctx := t.Context()
-		if err := d.Hold(ctx, Viewer, true); !errors.Is(err, ErrNotPlaying) {
-			t.Errorf("holding a device handed nothing yet: %v, want %v", err, ErrNotPlaying)
+		if err := d.Hold(ctx, Viewer, true); err != nil {
+			t.Errorf("the viewer's pause before the device was handed a stream: %v, want it kept for the stream", err)
 		}
 		_ = d.Play(ctx, fromAMinuteIn)
 		_ = d.Hold(ctx, Viewer, true)
@@ -294,12 +387,50 @@ func TestWhatTheDeviceSaysOfAStreamItWasMovedOffIsDropped(t *testing.T) {
 		d := r.device(t, 30*time.Second)
 		ctx := t.Context()
 		_ = d.Play(ctx, fromAMinuteIn)
-		d.Reload()
+		d.Reload(2 * time.Minute)
 		if _, _, ok := d.Position(ctx); ok || len(r.heads) != 0 {
 			t.Errorf("a position of the stream the viewer moved off was kept: %v", r.heads)
 		}
-		if err := d.Hold(ctx, Viewer, true); !errors.Is(err, ErrNotPlaying) {
-			t.Errorf("holding a device between streams: %v, want %v", err, ErrNotPlaying)
+		if err := d.Hold(ctx, Viewer, true); err != nil || !slices.Equal(r.presses, []string{"play"}) {
+			t.Errorf("the viewer's pause between streams: %v, pressed %v; want it kept, pressing nothing", err, r.presses)
+		}
+	})
+}
+
+// The viewer pausing while castor prepares the stream from where they moved the cast, or while a renderer keeps
+// Play waiting on a prompt, was told the device plays no stream; the press now waits for the stream to come.
+func TestTheViewersLastPressBetweenStreamsHoldsTheNextOne(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := &remote{}
+		d := r.device(t, 0)
+		ctx := t.Context()
+		_ = d.Play(ctx, fromAMinuteIn)
+		d.Reload(2 * time.Minute)
+		if err := d.Hold(ctx, Viewer, true); err != nil {
+			t.Fatalf("the viewer's pause while the cast moves: %v", err)
+		}
+		if err := d.Play(ctx, fromAMinuteIn); err != nil {
+			t.Fatal(err)
+		}
+		d.mu.Lock()
+		state, holders := d.moves.State(), d.holders
+		d.mu.Unlock()
+		if want := []string{"play", "play", "pause"}; !slices.Equal(r.presses, want) || state != held || holders != Viewer {
+			t.Fatalf("pressed %v, the device %s held by %b; want %v, held by the viewer", r.presses, state, holders, want)
+		}
+		d.Reload(2 * time.Minute)
+		_ = d.Hold(ctx, Viewer, true)
+		_ = d.Hold(ctx, Viewer, false)
+		_ = d.Play(ctx, fromAMinuteIn)
+		if want := []string{"play", "play", "pause", "play"}; !slices.Equal(r.presses, want) {
+			t.Errorf("pressed %v, want %v: the viewer's last press was to play", r.presses, want)
+		}
+		if err := d.Hold(ctx, Castor, true); err != nil {
+			t.Fatal(err)
+		}
+		d.Reload(2 * time.Minute)
+		if err := d.Hold(ctx, Castor, true); !errors.Is(err, ErrNotPlaying) {
+			t.Errorf("castor's own hold between streams = %v, want %v", err, ErrNotPlaying)
 		}
 	})
 }
@@ -411,7 +542,7 @@ func TestTheDeviceIsHeldExactlyWhileSomeoneHoldsItAndNeverWithoutAStream(t *test
 		{"castor lets go while the viewer holds", func() { _ = d.Hold(t.Context(), Castor, false) }, held, Viewer},
 		{"the viewer lets go", func() { _ = d.Hold(t.Context(), Viewer, false) }, playing, 0},
 		{"castor holds it again", func() { _ = d.Hold(t.Context(), Castor, true) }, held, Castor},
-		{"the viewer moves the cast off its stream", d.Reload, noStream, 0},
+		{"the viewer moves the cast off its stream", func() { d.Reload(2 * time.Minute) }, noStream, 0},
 	} {
 		step.do()
 		d.mu.Lock()

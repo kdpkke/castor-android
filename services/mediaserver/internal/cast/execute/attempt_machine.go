@@ -24,6 +24,8 @@ const (
 	healthEnded
 	drainElapsed
 	deliverySought
+	// deliveryMoved is the delivery made again from where the viewer moved the cast within what the read holds, and handed to the device.
+	deliveryMoved
 	attemptCancelled
 	attemptFailed
 	cleanupFinished
@@ -44,6 +46,7 @@ func (e attemptEvent) String() string {
 		healthEnded:        "health-ended",
 		drainElapsed:       "drain-elapsed",
 		deliverySought:     "delivery-sought",
+		deliveryMoved:      "delivery-moved",
 		attemptCancelled:   "cancelled",
 		attemptFailed:      "failed",
 		cleanupFinished:    "cleanup-finished",
@@ -103,6 +106,7 @@ func (c *coordinator) attemptMachine() *machine.Machine[attemptState, attemptEve
 		{On: healthEnded, From: []attemptState{playingBack}, To: stopping},
 		{On: drainElapsed, From: []attemptState{draining}, To: stopping},
 		{On: deliverySought, From: []attemptState{playingBack, draining}, To: playingBack},
+		{On: deliveryMoved, From: []attemptState{playingBack, draining}, To: playingBack},
 		{On: attemptCancelled, From: active, To: stopping},
 		{On: attemptFailed, From: active, To: stopping},
 		{On: cleanupFinished, From: []attemptState{stopping}, To: attemptFinished},

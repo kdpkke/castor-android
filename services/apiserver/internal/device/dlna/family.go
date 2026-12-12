@@ -125,7 +125,9 @@ func (Family) Connect(ctx context.Context, info device.Info) (device.Device, err
 	if err != nil {
 		return nil, err
 	}
-	streamed(caps)
+	streamed(caps, sinks)
+	slog.InfoContext(ctx, "dlna transport", "device", loc.Device.FriendlyName, "service", transport.Service.ServiceType,
+		"control", transport.Service.ControlURL.Str)
 	return &session{transport: transport, caps: caps, sinks: sinks}, nil
 }
 
@@ -139,11 +141,11 @@ func (Family) Capabilities(ctx context.Context, info device.Info) (*mediav1.Capa
 	if err != nil {
 		return nil, fmt.Errorf("fetching device description: %w", err)
 	}
-	caps, _, err := negotiateCaps(ctx, loc, u)
+	caps, sinks, err := negotiateCaps(ctx, loc, u)
 	if err != nil {
 		return nil, err
 	}
-	streamed(caps)
+	streamed(caps, sinks)
 	return caps, nil
 }
 

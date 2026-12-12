@@ -28,7 +28,7 @@ func (c Cast) Run(parent context.Context, a recovery.Attempt) (result recovery.O
 	r, err := newCoordinator(parent, c, a).run()
 	out := recovery.Outcome{Err: err, Evidence: evidence(r, err, parent.Err() != nil)}
 	if err != nil {
-		out.Evidence = withPlace(parent, c.Device, a, out.Evidence)
+		out.Evidence = withPlace(parent, shifted{Device: c.Device, by: r.shift}, a, out.Evidence)
 	}
 	return out
 }
@@ -40,6 +40,9 @@ type ran struct {
 	reader  *pull
 	// seen is the playing watch's last reading.
 	seen health.Vitals
+	// shift is where in the attempt's program the stream the device played last begins, past the attempt's start once
+	// the viewer moved the cast within what the attempt read.
+	shift time.Duration
 }
 
 type operation struct {
@@ -88,6 +91,21 @@ type coordinator struct {
 	stopDrain  context.CancelFunc
 	// observer judges the playing cast, nil before it plays.
 	observer *health.Observer
+	// unawait calls off the wait for the device's end of the stream it was handed last.
+	unawait context.CancelFunc
+
+	// movers hears the attempt's mover, nil where recovery takes none; moves takes the viewer's seeks the mover offers
+	// until looped is closed, once the loop has ended.
+	movers chan<- recovery.Mover
+	moves  chan move
+	looped chan struct{}
+	// moving is the move under way, nil for none, and queued the latest seek taken while it was.
+	moving *operation
+	queued *move
+	// handed counts the streams the device was handed again by a move; shift is where in the attempt's program the
+	// stream the device plays begins, and shifting that of the move under way.
+	handed          int
+	shift, shifting time.Duration
 }
 
 func newCoordinator(parent context.Context, c Cast, a recovery.Attempt) *coordinator {
@@ -98,6 +116,7 @@ func newCoordinator(parent context.Context, c Cast, a recovery.Attempt) *coordin
 	s := &coordinator{
 		device: c.Device, delivering: c.Delivering, maxBitrate: c.MaxBitrate, climb: a.Climb, ctx: ctx, stop: cancel, releases: rel,
 		events: make(chan *operation), failures: make(chan error),
+		movers: a.Movers, moves: make(chan move), looped: make(chan struct{}),
 	}
 
 	s.machine = s.attemptMachine()
@@ -146,6 +165,15 @@ func (c *coordinator) run() (ran, error) {
 		return c.finish()
 	}
 
+	if c.movers != nil {
+		// The mover takes no seek until the attempt plays a delivery it can make again, and none once the attempt ends.
+		go func() {
+			select {
+			case c.movers <- c.mover:
+			case <-c.ctx.Done():
+			}
+		}()
+	}
 	c.move(inspectionStarted)
 	c.preparation = c.launch(inspectionFinished, func() error {
 		var err error
@@ -163,6 +191,7 @@ func (c *coordinator) move(event attemptEvent) {
 }
 
 func (c *coordinator) loop() {
+	defer close(c.looped)
 	for !c.machine.Is(stopping) {
 		// Cancellation takes precedence over starting another operation, including
 		// when an operation completion was already queued.
@@ -176,6 +205,8 @@ func (c *coordinator) loop() {
 		case err := <-c.failures:
 			c.cause = errors.Join(c.cause, err)
 			c.move(attemptFailed)
+		case m := <-c.moves:
+			c.take(m)
 		case op := <-c.events:
 			if c.ctx.Err() != nil {
 				c.move(attemptCancelled)
@@ -228,6 +259,8 @@ func (c *coordinator) loop() {
 				c.drain()
 			case deliverySought:
 				c.sought()
+			case deliveryMoved:
+				c.moved()
 			}
 		}
 	}
@@ -309,12 +342,19 @@ func madeDone(made context.Context, p producer) <-chan struct{} {
 }
 
 func (c *coordinator) observePlayback() {
-	c.launch(playbackEnded, func() error { return c.device.AwaitEnd(c.ctx) })
+	c.awaitEnd()
 	if d := c.presentation.delivery; d != nil {
 		c.settle(d)
 		c.watchHealth(d)
 		c.watchSeeks(d)
 	}
+}
+
+// awaitEnd waits for the device's end of the stream it was handed last, which a move calls off to hand it another.
+func (c *coordinator) awaitEnd() {
+	awaiting, stop := context.WithCancel(c.ctx)
+	c.unawait = stop
+	c.launchUntil(awaiting, playbackEnded, func() error { return c.device.AwaitEnd(awaiting) })
 }
 
 // settle waits for the device to take the whole of what is made, once it is made.
@@ -335,7 +375,12 @@ func (c *coordinator) watchHealth(d *delivery) {
 	if aud == nil {
 		return
 	}
-	observer := health.Observe(playingMonitor(c.presentation.feed, *d, aud, c.maxBitrate, c.climb, c.device))
+	var head Device = c.device
+	if c.shift != 0 {
+		// A device handed the stream from where the viewer moved the cast says where it plays in that stream.
+		head = shifted{Device: c.device, by: c.shift}
+	}
+	observer := health.Observe(playingMonitor(c.presentation.feed, *d, aud, c.maxBitrate, c.climb, head))
 	c.observer = observer
 	watching, stop := context.WithCancel(c.ctx)
 	c.stopHealth = stop

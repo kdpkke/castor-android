@@ -5,12 +5,16 @@ import (
 	"errors"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 
 	"buf.build/go/protovalidate"
 	"github.com/huin/goupnp"
 	mediav1 "github.com/stupside/castor/gen/castor/media/v1"
 	"google.golang.org/protobuf/proto"
+
+	"github.com/stupside/castor/services/apiserver/internal/device"
+	"github.com/stupside/castor/services/apiserver/internal/device/devicetest"
 )
 
 func TestSamsungRendererOffersSRTWithoutAdvertisingIt(t *testing.T) {
@@ -268,5 +272,59 @@ func TestStaticWebVTTDoesNotImplyProgressiveSubtitles(t *testing.T) {
 	caps, _ := parseSinkProtocolInfo("http-get:*:application/x-mpegURL:*,http-get:*:text/vtt:*,http-get:*:video/mp4:DLNA.ORG_PN=AVC_MP4_MP_HD_AAC")
 	if slices.ContainsFunc(caps.Formats, func(f *mediav1.FormatSupport) bool { return f.GetHls() != nil }) {
 		t.Fatal("DLNA protocolInfo does not establish HLS subtitle rendition support")
+	}
+}
+
+// A smart speaker such as the Gigaset L800HX lists sound alone; its cast is the sound of the video, in a container castor makes.
+func TestASpeakerSinkIsReadAsSoundAlone(t *testing.T) {
+	caps, sinks := parseSinkProtocolInfo("http-get:*:audio/mpeg:*,http-get:*:audio/wav:*,http-get:*:audio/x-aac:DLNA.ORG_PN=AAC_ADTS,http-get:*:audio/mp4:*")
+	var got []string
+	for _, f := range caps.GetFormats() {
+		if f.GetAudio() == nil {
+			t.Fatalf("%v carries a picture, want sound alone", f)
+		}
+		got = append(got, f.GetProgressive().GetContainer().String()+"/"+f.GetAudio().GetCodec().String())
+	}
+	if want := []string{"CONTAINER_ADTS/AUDIO_CODEC_AAC", "CONTAINER_WAV/AUDIO_CODEC_PCM_S16LE"}; !slices.Equal(got, want) {
+		t.Fatalf("formats = %v, want %v", got, want)
+	}
+	if !audioOnly(caps) {
+		t.Error("a speaker's capabilities are not reported as sound only")
+	}
+	if entry := sinks[mediav1.Container_CONTAINER_ADTS]; entry.mime != "audio/x-aac" || entry.features != "DLNA.ORG_PN=AAC_ADTS" {
+		t.Errorf("ADTS is announced as %+v, want the speaker's own spelling", entry)
+	}
+	streamed(caps, sinks)
+	if served := caps.GetFormats()[0].GetProgressive().GetServedHeaders()["Content-Type"]; served != "audio/x-aac" {
+		t.Errorf("ADTS is served as %q, want the type the speaker named", served)
+	}
+
+	video, _ := parseSinkProtocolInfo("http-get:*:video/mp2t:*,http-get:*:audio/aac:*")
+	if len(video.GetFormats()) != 1 || video.GetFormats()[0].GetAudio() != nil {
+		t.Errorf("a television's sink = %v, want only its video format", video.GetFormats())
+	}
+}
+
+func TestASpeakerIsHandedAnAudioItem(t *testing.T) {
+	_, sinks := parseSinkProtocolInfo("http-get:*:audio/vnd.dlna.adts:*")
+	play := device.Playback{URL: &url.URL{Scheme: "http", Host: "192.0.2.1:8080", Path: "/stream"}, Play: devicetest.Source(mediav1.Container_CONTAINER_ADTS)}
+	metadata, err := buildDIDLMetadata(sinks[mediav1.Container_CONTAINER_ADTS], play, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(metadata, "object.item.audioItem.musicTrack") || !strings.Contains(metadata, "http-get:*:audio/vnd.dlna.adts:") {
+		t.Errorf("a speaker is handed %s, want an audio item of its own type", metadata)
+	}
+}
+
+func TestASinkOfSoundAloneIsToldApartFromATelevision(t *testing.T) {
+	for sink, want := range map[string]bool{
+		"http-get:*:audio/mpeg:*,http-get:*:audio/x-ms-wma:*": true,
+		"http-get:*:video/mp2t:*,http-get:*:audio/mpeg:*":     false,
+		"": false,
+	} {
+		if got := listsSoundOnly(sink); got != want {
+			t.Errorf("listsSoundOnly(%q) = %t, want %t", sink, got, want)
+		}
 	}
 }

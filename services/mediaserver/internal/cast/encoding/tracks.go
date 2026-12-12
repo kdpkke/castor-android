@@ -131,7 +131,8 @@ func audioEncodeArgs(aenc codec.AudioEncode) []string {
 	if aenc.Channels > 0 {
 		args = append(args, "-ac", strconv.Itoa(aenc.Channels))
 	}
-	if aenc.Bitrate > 0 {
+	// PCM has no rate to choose: it is what its sample rate, depth and channels make it.
+	if aenc.Bitrate > 0 && aenc.Codec != media.CodecPCMS16LE {
 		args = append(args, "-b:a", aenc.Bitrate.FFmpeg())
 	}
 	return args

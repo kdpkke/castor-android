@@ -7,10 +7,10 @@ import (
 	castorv1 "github.com/stupside/castor/gen/castor/v1"
 )
 
-// ExternalDiscovery converts devices supplied through the public API contract.
-func ExternalDiscovery(find func(context.Context) ([]*castorv1.Device, error)) Discovery {
-	return func(ctx context.Context) ([]Info, error) {
-		found, err := find(ctx)
+// ExternalDiscovery converts devices supplied through the public API contract, handing on the device looked for.
+func ExternalDiscovery(find func(ctx context.Context, wanted string) ([]*castorv1.Device, error)) Discovery {
+	return func(ctx context.Context, wanted string) ([]Info, error) {
+		found, err := find(ctx, wanted)
 		if err != nil {
 			return nil, err
 		}

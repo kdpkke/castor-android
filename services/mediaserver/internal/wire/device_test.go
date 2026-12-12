@@ -1,10 +1,23 @@
 package wire
 
 import (
+	"errors"
+	"strings"
+	"testing"
+
 	mediav1 "github.com/stupside/castor/gen/castor/media/v1"
 	"github.com/stupside/castor/services/mediaserver/internal/media"
-	"testing"
 )
+
+func TestADeviceWithoutAControlFailsAsUnsupportedWithItsOwnAccount(t *testing.T) {
+	err := FromDeviceError(&mediav1.DeviceError{Error: &mediav1.DeviceError_Unsupported_{Unsupported: &mediav1.DeviceError_Unsupported{Cause: "pausing playback: UPnPError 401"}}})
+	if !errors.Is(err, media.ErrUnsupported) || !strings.Contains(err.Error(), "401") {
+		t.Errorf("an unsupported control failed as %v, want media.ErrUnsupported with the device's account", err)
+	}
+	if err := FromDeviceError(&mediav1.DeviceError{Error: &mediav1.DeviceError_Message{Message: "refused"}}); errors.Is(err, media.ErrUnsupported) {
+		t.Errorf("a plain failure %v is not an unsupported control", err)
+	}
+}
 
 func h264Video() *mediav1.VideoSupport {
 	return &mediav1.VideoSupport{Codec: &mediav1.VideoSupport_H264{H264: &mediav1.H264Support{}}}

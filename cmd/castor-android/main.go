@@ -30,8 +30,9 @@ func main() {
 				return transport.Endpoint{}, nil, errors.New("servers.scraping.url must name the Android browser service")
 			}
 			native := castorv1connect.NewDeviceServiceClient(transport.Bearer(os.Getenv("CASTOR_SERVERS__SCRAPING__TOKEN")), os.Getenv("CASTOR_SERVERS__SCRAPING__URL"), transport.Options())
-			discovery := func(ctx context.Context) ([]*castorv1.Device, error) {
-				response, err := native.ListDevices(ctx, &castorv1.ListDevicesRequest{})
+			// The app answers a device it found lately at once: a cast to the TV just chosen waits for no search.
+			discovery := func(ctx context.Context, wanted string) ([]*castorv1.Device, error) {
+				response, err := native.ListDevices(ctx, &castorv1.ListDevicesRequest{DeviceId: wanted})
 				if err != nil {
 					return nil, err
 				}

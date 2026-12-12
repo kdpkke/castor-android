@@ -124,7 +124,7 @@ func (manyDevices) Discover(context.Context) []Info {
 func TestDiscoveryCacheExpiresWithoutReleasingActiveOwnership(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		d := directoryWithFamilies(Registry{Families: []Family{manyDevices{}}, Timeout: time.Second})
-		d.discover(t.Context())
+		d.discover(t.Context(), "")
 		if len(d.seen) != maxSeenDevices {
 			t.Fatalf("cache grew to %d", len(d.seen))
 		}
@@ -146,7 +146,7 @@ func TestDiscoveryCacheExpiresWithoutReleasingActiveOwnership(t *testing.T) {
 }
 
 func TestWatchingDevicesFailsWhenItsFirstDiscoveryDoes(t *testing.T) {
-	d := NewDirectory(Registry{Timeout: time.Second}, func(context.Context) ([]Info, error) {
+	d := NewDirectory(Registry{Timeout: time.Second}, func(context.Context, string) ([]Info, error) {
 		return nil, errors.New("no multicast interface")
 	})
 	mux := http.NewServeMux()

@@ -124,29 +124,111 @@ func Cast(ctx context.Context, in Intent, run Runner, resolver SourceResolver) e
 
 var errSought = errors.New("the viewer moved the cast")
 
-// steer runs a until it ends or a seek cuts it short, returning the attempt from the seek.
+// seekSettle is how long the seeks a viewer makes one after another are gathered into one, the last of them: each
+// seek starts the cast over, reading and measuring the source again, which a run of taps on a timeline would repeat.
+const seekSettle = time.Second
+
+// steer runs a until it ends or a seek cuts it short, returning the attempt from the last seek of the run that cut it.
+// A seek the attempt makes within what it plays, as its mover says it did, cuts nothing, nor does a pause it holds there.
 func steer(ctx context.Context, run Runner, a Attempt, seeks <-chan Seek) (Outcome, *Attempt) {
 	attempt, cut := context.WithCancelCause(ctx)
 	defer cut(nil)
+	movers := make(chan Mover)
+	a.Movers = movers
+	var mover Mover
 	ran := make(chan Outcome, 1)
 	go func() { ran <- run.Run(attempt, a) }()
+	// within has the attempt make s itself: a seek within the media, or a pause there, for which the attempt keeps its read.
+	within := func(s Seek) bool {
+		if mover == nil {
+			return false
+		}
+		if _, ok := a.at(s.At); !ok || !mover(s.At, s.Hold, s.Leaving) {
+			return false
+		}
+		s.Accepted <- nil
+		return true
+	}
+	// held is whether the last seek taken holds the attempt it moves the cast to.
+	held := false
+	// take answers a seek, returning where it moves the cast; a seek outside the media is refused and moves nothing.
+	take := func(s Seek) (Attempt, bool) {
+		next, ok := a.at(s.At)
+		if !ok {
+			s.Accepted <- fmt.Errorf("%w: %s", ErrNoPosition, s.At)
+			return Attempt{}, false
+		}
+		s.Leaving()
+		held = s.Hold
+		s.Accepted <- nil
+		return next, true
+	}
 	for {
 		select {
 		case out := <-ran:
 			return out, nil
+		case m := <-movers:
+			mover = m
 		case s := <-seeks:
-			next, ok := a.at(s.At)
-			if !ok {
-				s.Accepted <- fmt.Errorf("%w: %s", ErrNoPosition, s.At)
+			if within(s) {
+				if s.Hold {
+					slog.InfoContext(ctx, "the attempt that plays keeps what it read while the viewer's pause holds the cast", "at", s.At)
+				} else {
+					slog.InfoContext(ctx, "the attempt that plays moved the cast within what it read", "to", s.At)
+				}
 				continue
 			}
-			next.Try = a.Try + 1
-			s.Leaving()
-			s.Accepted <- nil
+			next, ok := take(s)
+			if !ok {
+				continue
+			}
 			cut(errSought)
-			return <-ran, &next
+			out, next, merged := settle(ctx, ran, seeks, take, next)
+			if merged > 1 {
+				slog.InfoContext(ctx, "the viewer's seeks were merged into the last", "seeks", merged, "to", next.Program.Start)
+			}
+			if held {
+				slog.InfoContext(ctx, "the cast waits, with no attempt, for the viewer to resume it", "at", next.Program.Start)
+			}
+			// Each seek moves where the held cast starts; the first that does not hold starts it.
+			for held && ctx.Err() == nil {
+				select {
+				case s := <-seeks:
+					if later, ok := take(s); ok {
+						next = later
+					}
+				case <-ctx.Done():
+				}
+			}
+			next.Try = a.Try + 1
+			return out, &next
 		}
 	}
+}
+
+// settle waits for the cut attempt to join and for the viewer to stop seeking, whichever comes last; each later seek
+// replaces the one before. A cast cancelled meanwhile waits for nothing more than the attempt.
+func settle(ctx context.Context, ran <-chan Outcome, seeks <-chan Seek, take func(Seek) (Attempt, bool), next Attempt) (Outcome, Attempt, int) {
+	quiet := time.NewTimer(seekSettle)
+	defer quiet.Stop()
+	var out Outcome
+	merged, joined, settled := 1, false, false
+	for !joined || !settled {
+		select {
+		case out = <-ran:
+			joined, ran = true, nil
+		case s := <-seeks:
+			if later, ok := take(s); ok {
+				next, merged = later, merged+1
+				quiet.Reset(seekSettle)
+			}
+		case <-quiet.C:
+			settled = true
+		case <-ctx.Done():
+			settled, seeks = true, nil
+		}
+	}
+	return out, next, merged
 }
 
 // climbWait is none for the best ranked link, for a live one, which has no place to resume at on another, and once a climb found none to read.
