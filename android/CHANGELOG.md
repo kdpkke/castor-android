@@ -3,6 +3,32 @@
 Plain-language notes for each Android release. The Italian version follows the
 English one.
 
+## 2.5.0 — 2026-12-12
+
+- DLNA speakers that play sound only now receive the video's sound in a format they accept.
+- Receivers without a pause of their own can be paused: Castor stops them where they are and resumes from the same point. On a speaker, resuming takes about a second.
+- Skipping back or forward on a speaker is made from the sound Castor already read, in about a second.
+- Several skips in a row move the cast once, to the last position. A pause pressed while Castor reloads the stream is kept.
+- The position on screen moves at once to where you sent the cast, while Castor prepares it from there.
+- Some LG TVs hold Play behind an on-screen message: Castor now waits up to 45 seconds before trying another format.
+- Seeking in an original file that Castor forwards starts faster.
+- Casting to a TV found in the last few minutes starts without searching again. Before saying the saved TV is not on the network, Castor searches a second time.
+- A slow link shows a notice on the loading screen instead of looking stuck, and a link Castor already measured is not measured again.
+- The debug log is one file per app start, and the debug screen offers the log of the last cast.
+
+### Italiano
+
+- Le casse DLNA che riproducono solo audio ora ricevono l'audio del video in un formato che accettano.
+- I ricevitori senza pausa propria si possono mettere in pausa: Castor li ferma dove sono e riprende dallo stesso punto. Su una cassa la ripresa richiede circa un secondo.
+- Avanti e indietro su una cassa usano l'audio che Castor ha già letto, in circa un secondo.
+- Più salti di fila spostano la riproduzione una volta sola, all'ultima posizione. Una pausa premuta mentre Castor ricarica il flusso viene mantenuta.
+- La posizione sullo schermo passa subito al punto scelto, mentre Castor prepara la riproduzione da lì.
+- Alcune TV LG trattengono Play dietro un messaggio a schermo: ora Castor aspetta fino a 45 secondi prima di provare un altro formato.
+- Il salto in un file originale inoltrato da Castor parte più in fretta.
+- Il cast verso una TV trovata negli ultimi minuti parte senza una nuova ricerca. Prima di dire che la TV salvata non è sulla rete, Castor la cerca una seconda volta.
+- Un link lento mostra un avviso nella schermata di caricamento invece di sembrare bloccato, e un link già misurato non viene misurato di nuovo.
+- Il log di debug è un file per ogni avvio dell'app, e la schermata di debug propone il log dell'ultimo cast.
+
 ## 2.4.0 — 2026-12-08
 
 - Chromecast retries with compatible TLS settings when the receiver rejects the first handshake.
