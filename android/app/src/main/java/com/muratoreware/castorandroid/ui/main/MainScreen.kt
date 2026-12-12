@@ -176,9 +176,10 @@ fun MainScreen(
         ?.name
       ?: receiver.name
   // One search can miss a TV that is there: Wi-Fi drops multicast, and a TV saving power answers late. The TV the
-  // user chose is searched for once more before Castor says it is not on this network.
+  // user chose is searched for once more before Castor says it is not on this network. The screen keeps that it
+  // searched again when it is recreated, as on a rotation, so that the finished search is not started once more.
   val missedOnce = tv != null && !tv.manual && searched && found == null
-  var searchedAgain by remember(tv?.id, tv?.address) { mutableStateOf(false) }
+  var searchedAgain by rememberSaveable(tv?.id, tv?.address) { mutableStateOf(false) }
   LaunchedEffect(missedOnce) {
     if (missedOnce && !searchedAgain && state.ready) {
       searchedAgain = true

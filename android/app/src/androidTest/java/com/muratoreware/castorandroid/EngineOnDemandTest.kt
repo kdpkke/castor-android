@@ -374,6 +374,11 @@ class EngineOnDemandTest {
         screen.uiState.value.let { it.discoveryComplete || it.discoveryError != null }
       }
       delay(3_000)
+      // The saved TV is not there, so the screen searched for it once more: that search ends too, without the engine.
+      until(30_000, "The second search for the saved TV did not end") {
+        assertNoEngine()
+        screen.uiState.value.let { it.discoveryComplete && !it.discovering }
+      }
       assertNoEngine()
       screen.uiState.value.let {
         assertTrue(it.ready)
