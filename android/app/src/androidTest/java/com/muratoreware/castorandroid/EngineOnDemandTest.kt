@@ -651,6 +651,7 @@ class EngineOnDemandTest {
       "failure=${EngineHost.failure.value}, pids=[${enginePids()}], " +
       "service=${serviceRuns()}, notification=${notified()}"
 
+  // Every process with the engine's name, so that no engine and none of its children outlive a stop.
   private fun enginePids(): String =
     ParcelFileDescriptor.AutoCloseInputStream(
         instrumentation.uiAutomation.executeShellCommand("pidof libcastor.so")
@@ -659,7 +660,15 @@ class EngineOnDemandTest {
       .use { it.readText() }
       .trim()
 
-  private fun pidList(): List<String> = enginePids().split(Regex("\\s+")).filter { it.isNotEmpty() }
+  // Only the engine processes the app started itself, for counting engines. pidof also lists the
+  // engine's own children while they carry its name: a fork for ffmpeg until it execs, or a
+  // transcription worker, which runs the engine's binary.
+  private fun pidList(): List<String> =
+    enginePids().split(Regex("\\s+")).filter { it.isNotEmpty() && parentOf(it) == Os.getpid() }
+
+  // The parent pid is the second field after the parenthesised name in /proc/<pid>/stat; null once the process is gone.
+  private fun parentOf(pid: String): Int? =
+    runCatching { File("/proc/$pid/stat").readText().substringAfterLast(") ").split(' ')[1].toInt() }.getOrNull()
 
   @Suppress("DEPRECATION")
   private fun serviceRuns(): Boolean =
