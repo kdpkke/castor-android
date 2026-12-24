@@ -108,7 +108,9 @@ func FromCapabilities(c *mediav1.Capabilities) media.Capabilities {
 		default:
 			continue
 		}
-		envelope := media.FormatSupport{Transport: transport, ServedHeaders: f.GetProgressive().GetServedHeaders()}
+		envelope := media.FormatSupport{
+			Transport: transport, ServedHeaders: f.GetProgressive().GetServedHeaders(), IndexFirst: f.GetProgressive().GetIndexFirst(),
+		}
 		if hls := f.GetHls(); hls != nil {
 			envelope.DolbyVisionEntry = hls.GetDolbyVisionEntry()
 			for _, segment := range hls.GetExtraSegmentFormats() {

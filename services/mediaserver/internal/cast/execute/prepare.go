@@ -301,7 +301,14 @@ func (s *preparation) publishSource(in media.Input, kind compose.Kind) (*url.URL
 	if kind == compose.Redirect {
 		handler = forward.Redirect(client, in.URL, in.ContentType, served)
 	} else {
-		handler = withCaptionInfo(s.ctx, forward.Handler(client, in.URL, in.Headers, in.ContentType, served), s.publishedCaptions)
+		file := forward.Handler(client, in.URL, in.Headers, in.ContentType, served)
+		if s.playbackCapabilities().IndexFirst(in.ContentType) {
+			var moved bool
+			var err error
+			file, moved, err = forward.IndexFirst(s.ctx, client, in.URL, in.Headers, in.ContentType, served)
+			slog.InfoContext(s.ctx, "the device is given an MP4 with its index first", "index_moved", moved, "error", err)
+		}
+		handler = withCaptionInfo(s.ctx, file, s.publishedCaptions)
 	}
 	mux.Handle("GET /"+name, handler)
 	pub, err := s.Publisher.Publish(s.ctx, mux)

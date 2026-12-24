@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stupside/castor/services/mediaserver/internal/cast/compose"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/recovery"
@@ -254,5 +255,36 @@ func TestNativeForwardsTheSourceFileToARendererThatNamesItsContainer(t *testing.
 				t.Errorf("the origin saw Referer %q: castor must fetch with the source's own headers", referer)
 			}
 		})
+	}
+}
+
+func TestAnOriginalWithItsIndexLastReachesOnlyTheDeviceThatNeedsItFirstRearranged(t *testing.T) {
+	// ftyp, mdat, moov, as a muxer without faststart lays an MP4 out; no box needs more than its header here.
+	file := []byte("\x00\x00\x00\x08ftyp\x00\x00\x00\x0cmdatdata\x00\x00\x00\x08moov")
+	rearranged := []byte("\x00\x00\x00\x08ftyp\x00\x00\x00\x08moov\x00\x00\x00\x0cmdatdata")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "movie", time.Time{}, bytes.NewReader(file))
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL + "/movie")
+	for indexFirst, want := range map[bool][]byte{true: rearranged, false: file} {
+		renderer := media.Capabilities{NativePlaybackTrial: true, Formats: []media.FormatSupport{{
+			Transport: media.TransportMP4, IndexFirst: indexFirst,
+			Video: media.VideoSupport{Codec: media.CodecH264}, Audio: media.AudioSupport{Codec: media.CodecAAC, MaxChannels: 2},
+		}}}
+		dev := &lateReader{handedDevice: &handedDevice{fakeDevice: &fakeDevice{caps: renderer}}}
+		cast := realCast(dev, "", "")
+		cast.PreserveSource = true
+		probe := &media.ProbeInfo{ContentType: media.MP4, VideoPresent: true, VideoCodec: media.CodecH264, VideoBitDepth: 8, VideoHeight: 240,
+			AudioPresent: true, AudioCodec: media.CodecAAC, AudioChannels: 2, AudioSampleRate: 44100}
+		ctx, cancel := context.WithTimeout(t.Context(), castTimeout)
+		err := castOnce(ctx, t, cast, &source.Stream{URL: u, ContentType: media.MP4, Probe: probe})
+		cancel()
+		if err != nil {
+			t.Fatalf("index first %v: %v", indexFirst, err)
+		}
+		if !bytes.Equal(dev.read, want) {
+			t.Errorf("index first %v: the renderer read %q, want %q", indexFirst, dev.read, want)
+		}
 	}
 }

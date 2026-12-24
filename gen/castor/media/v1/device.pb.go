@@ -1044,6 +1044,9 @@ type ProgressiveSupport struct {
 	Container ProgressiveSupport_Container `protobuf:"varint,1,opt,name=container,proto3,enum=castor.media.v1.ProgressiveSupport_Container" json:"container,omitempty"`
 	// served_headers are set on every response that serves this format.
 	ServedHeaders map[string]string `protobuf:"bytes,2,rep,name=served_headers,json=servedHeaders,proto3" json:"served_headers,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// index_first is a renderer that may read a file from its start alone, so an original whose index comes last is
+	// forwarded with it moved ahead of the media. Upstream proposal.
+	IndexFirst    bool `protobuf:"varint,1000,opt,name=index_first,json=indexFirst,proto3" json:"index_first,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1090,6 +1093,13 @@ func (x *ProgressiveSupport) GetServedHeaders() map[string]string {
 		return x.ServedHeaders
 	}
 	return nil
+}
+
+func (x *ProgressiveSupport) GetIndexFirst() bool {
+	if x != nil {
+		return x.IndexFirst
+	}
+	return false
 }
 
 type HLSSupport struct {
@@ -2960,11 +2970,13 @@ const file_castor_media_v1_device_proto_rawDesc = "" +
 	"\x06tracks\x12\x05\xbaH\x02\b\x01J\x04\b\a\x10\bR\x0eserved_headers\"\x85\x01\n" +
 	"\tAVSupport\x12;\n" +
 	"\x05video\x18\x01 \x01(\v2\x1d.castor.media.v1.VideoSupportB\x06\xbaH\x03\xc8\x01\x01R\x05video\x12;\n" +
-	"\x05audio\x18\x02 \x01(\v2\x1d.castor.media.v1.AudioSupportB\x06\xbaH\x03\xc8\x01\x01R\x05audio\"\xc9\x03\n" +
+	"\x05audio\x18\x02 \x01(\v2\x1d.castor.media.v1.AudioSupportB\x06\xbaH\x03\xc8\x01\x01R\x05audio\"\xeb\x03\n" +
 	"\x12ProgressiveSupport\x12W\n" +
 	"\tcontainer\x18\x01 \x01(\x0e2-.castor.media.v1.ProgressiveSupport.ContainerB\n" +
 	"\xbaH\a\x82\x01\x04\x10\x01 \x00R\tcontainer\x12v\n" +
-	"\x0eserved_headers\x18\x02 \x03(\v26.castor.media.v1.ProgressiveSupport.ServedHeadersEntryB\x17\xbaH\x14\x9a\x01\x11\"\x05r\x03\xc0\x01\x01*\br\x06\xc8\x01\x00\xc0\x01\x02R\rservedHeaders\x1a@\n" +
+	"\x0eserved_headers\x18\x02 \x03(\v26.castor.media.v1.ProgressiveSupport.ServedHeadersEntryB\x17\xbaH\x14\x9a\x01\x11\"\x05r\x03\xc0\x01\x01*\br\x06\xc8\x01\x00\xc0\x01\x02R\rservedHeaders\x12 \n" +
+	"\vindex_first\x18\xe8\a \x01(\bR\n" +
+	"indexFirst\x1a@\n" +
 	"\x12ServedHeadersEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x9f\x01\n" +

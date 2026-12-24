@@ -117,6 +117,9 @@ message ProgressiveSupport {
       }
     }
   }];
+  // index_first is a renderer that may read a file from its start alone, so an original whose index comes last is
+  // forwarded with it moved ahead of the media. Upstream proposal.
+  bool index_first = 1000;
 }
 
 message HLSSupport {

@@ -3,6 +3,9 @@ package dlna
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -31,6 +34,40 @@ func TestSamsungRendererOffersSRTWithoutAdvertisingIt(t *testing.T) {
 		}
 		if got := caps.Formats[0].GetCaptions(); !slices.Equal(got, want) {
 			t.Errorf("%s captions = %v, want %v", manufacturer, got, want)
+		}
+	}
+}
+
+func TestEveryRenderersMP4IsAskedForWithItsIndexFirst(t *testing.T) {
+	const manager = "urn:schemas-upnp-org:service:ConnectionManager:1"
+	tv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:GetProtocolInfoResponse xmlns:u="`+manager+
+			`"><Source></Source><Sink>http-get:*:video/mp4:*,http-get:*:video/mp2t:*,http-get:*:video/x-matroska:*</Sink></u:GetProtocolInfoResponse></s:Body></s:Envelope>`)
+	}))
+	defer tv.Close()
+	location, _ := url.Parse(tv.URL)
+	for _, manufacturer := range []string{"Samsung Electronics", "LG Electronics", ""} {
+		root := &goupnp.RootDevice{Device: goupnp.Device{Manufacturer: manufacturer, Services: []goupnp.Service{{
+			ServiceType: manager, ControlURL: goupnp.URLField{URL: *location, Ok: true},
+		}}}}
+		caps, _, err := negotiateCaps(t.Context(), root, location)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := protovalidate.Validate(caps); err != nil {
+			t.Fatal(err)
+		}
+		var mp4 bool
+		for _, f := range caps.GetFormats() {
+			p := f.GetProgressive()
+			isMP4 := p.GetContainer() == mediav1.ProgressiveSupport_CONTAINER_MP4
+			mp4 = mp4 || isMP4
+			if p.GetIndexFirst() != isMP4 {
+				t.Errorf("%q: %v has its index first: %v", manufacturer, p.GetContainer(), p.GetIndexFirst())
+			}
+		}
+		if !mp4 {
+			t.Fatalf("%q: the sink's MP4 was not negotiated: %v", manufacturer, caps)
 		}
 	}
 }

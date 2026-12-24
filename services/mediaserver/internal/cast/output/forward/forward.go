@@ -41,16 +41,15 @@ func Transport() http.RoundTripper {
 // fails, and a connection to it is kept ready while the device reads, so a seek pays neither the redirect nor a new
 // connection's handshake.
 func Handler(client *http.Client, source *url.URL, headers http.Header, contentType string, served map[string]string) http.Handler {
-	return handler(client, source, headers, contentType, served, false)
+	return handler(&origin{client: client, source: source, headers: headers}, contentType, served, false)
 }
 
 // Redirect answers HEAD with the origin's file metadata. GET goes to the fixed origin URL, including for byte ranges.
 func Redirect(client *http.Client, source *url.URL, contentType string, served map[string]string) http.Handler {
-	return handler(client, source, nil, contentType, served, true)
+	return handler(&origin{client: client, source: source}, contentType, served, true)
 }
 
-func handler(client *http.Client, source *url.URL, headers http.Header, contentType string, served map[string]string, redirect bool) http.Handler {
-	o := &origin{client: client, source: source, headers: headers}
+func handler(o *origin, contentType string, served map[string]string, redirect bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
@@ -62,7 +61,7 @@ func handler(client *http.Client, source *url.URL, headers http.Header, contentT
 		if redirect {
 			if r.Method == http.MethodGet {
 				w.Header().Set("Cache-Control", "no-store")
-				w.Header().Set("Location", source.String())
+				w.Header().Set("Location", o.source.String())
 				w.WriteHeader(http.StatusFound)
 				return
 			}

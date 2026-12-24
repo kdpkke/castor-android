@@ -26,6 +26,13 @@ func (c Capabilities) Served(contentType string) map[string]string {
 	return nil
 }
 
+// IndexFirst reports whether the device is given a file of contentType with its index ahead of its media.
+func (c Capabilities) IndexFirst(contentType string) bool {
+	return slices.ContainsFunc(c.Formats, func(f FormatSupport) bool {
+		return f.IndexFirst && f.Transport.ContentType() == contentType
+	})
+}
+
 // Transport is a complete delivery variant, including its rendition support.
 type Transport uint8
 
@@ -149,6 +156,8 @@ type FormatSupport struct {
 	ServedHeaders map[string]string
 	// DolbyVisionEntry is an HLS player that shows Dolby Vision only from a dvh1 sample entry.
 	DolbyVisionEntry bool
+	// IndexFirst is a player that may read a file from its start alone, and so find no index kept after the media.
+	IndexFirst bool
 }
 
 // HLSExtraSegmentFormat is a bit set, since a playlist can mix segment envelopes.

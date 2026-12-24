@@ -68,6 +68,7 @@ func negotiateCaps(ctx context.Context, loc *goupnp.RootDevice, u *url.URL) (*me
 		return fallback()
 	}
 	withRendererCaptions(caps, samsung)
+	withIndexFirst(caps)
 	slog.InfoContext(ctx, "negotiated device capabilities", append(identity, "formats", len(caps.Formats),
 		"containers", containers(caps), "audio_only", audioOnly(caps), "samsung_captions", samsung)...)
 	if audioOnly(caps) {
@@ -117,6 +118,16 @@ func withRendererCaptions(caps *mediav1.Capabilities, samsung bool) {
 			if format.GetProgressive() != nil && format.GetAv().GetVideo() != nil {
 				format.Captions = []mediav1.CaptionFormat{mediav1.CaptionFormat_CAPTION_FORMAT_SRT}
 			}
+		}
+	}
+}
+
+// withIndexFirst marks the MP4 of every renderer. DLNA does not say which of them ask for a file's end: a Samsung
+// UE50RU7170 never does, and with the index there it calls the format unsupported. One that does ask loses nothing.
+func withIndexFirst(caps *mediav1.Capabilities) {
+	for _, format := range caps.Formats {
+		if p := format.GetProgressive(); p.GetContainer() == mediav1.ProgressiveSupport_CONTAINER_MP4 {
+			p.IndexFirst = true
 		}
 	}
 }
