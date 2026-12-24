@@ -298,6 +298,7 @@ func TestSeparateAudioDoesNotWidenAVProfile(t *testing.T) {
 		t.Fatal("unadvertised receiver features assumed")
 	}
 }
+
 func TestMultipleProfilesDoNotAdvertiseWrongMetadata(t *testing.T) {
 	caps, sinks := parseSinkProtocolInfo("http-get:*:video/mp2t:DLNA.ORG_PN=AVC_TS_HD_AC3_ISO,http-get:*:video/mp2t:DLNA.ORG_PN=AVC_TS_HD_AAC_ISO")
 	if len(caps.Formats) != 2 || sinks[mediav1.Container_CONTAINER_MPEGTS].features != "*" {
@@ -363,5 +364,19 @@ func TestASinkOfSoundAloneIsToldApartFromATelevision(t *testing.T) {
 		if got := listsSoundOnly(sink); got != want {
 			t.Errorf("listsSoundOnly(%q) = %t, want %t", sink, got, want)
 		}
+	}
+}
+
+func TestSamsungAddsSRTWithoutReplacingAdvertisedCaptions(t *testing.T) {
+	caps, _ := fallbackCaps()
+	format := caps.Formats[0]
+	format.Captions = []mediav1.CaptionFormat{mediav1.CaptionFormat_CAPTION_FORMAT_VTT}
+	addSamsungCaptions(caps)
+	addSamsungCaptions(caps)
+	if !slices.Equal(format.Captions, []mediav1.CaptionFormat{
+		mediav1.CaptionFormat_CAPTION_FORMAT_VTT,
+		mediav1.CaptionFormat_CAPTION_FORMAT_SRT,
+	}) {
+		t.Fatalf("advertised captions changed or duplicated: %v", format.Captions)
 	}
 }

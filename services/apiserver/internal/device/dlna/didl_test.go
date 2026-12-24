@@ -63,7 +63,10 @@ func TestACaptionIsAnnouncedBesideTheStreamTheWayRenderersReadIt(t *testing.T) {
 	_, sinks := parseSinkProtocolInfo("http-get:*:video/mp4:*")
 	stream := &url.URL{Scheme: "http", Host: "192.0.2.1:8080", Path: "/stream"}
 	caption := &mediav1.DeviceCommand_Caption{Url: "http://192.0.2.1:8080/en.srt", Format: mediav1.CaptionFormat_CAPTION_FORMAT_SRT}
-	play := device.Playback{URL: stream, Play: &mediav1.DeviceCommand_Play{Captions: []*mediav1.DeviceCommand_Caption{caption}}}
+	play := device.Playback{
+		URL:  stream,
+		Play: &mediav1.DeviceCommand_Play{Captions: []*mediav1.DeviceCommand_Caption{caption}},
+	}
 	entry := sinks[mediav1.Container_CONTAINER_MP4]
 	metadata, err := buildDIDLMetadata(entry, play, false)
 	if err != nil {
@@ -154,7 +157,10 @@ func TestALiveStreamIsAnnouncedWithALengthTheRendererCounts(t *testing.T) {
 func TestAStreamServedFromAnyTimeIsAnnouncedSeekableOverItsRuntime(t *testing.T) {
 	_, sinks := parseSinkProtocolInfo("http-get:*:video/mp4:*")
 	stream := &url.URL{Scheme: "http", Host: "192.0.2.1:8080", Path: "/stream"}
-	metadata, err := buildDIDLMetadata(sinks[mediav1.Container_CONTAINER_MP4], device.Playback{URL: stream, Play: devicetest.Served(mediav1.Container_CONTAINER_MP4, 102*time.Minute, mediav1.DeviceCommand_Play_Runtime_SEEK_TIME)}, false)
+	metadata, err := buildDIDLMetadata(sinks[mediav1.Container_CONTAINER_MP4], device.Playback{
+		URL:  stream,
+		Play: devicetest.Served(mediav1.Container_CONTAINER_MP4, 102*time.Minute, mediav1.DeviceCommand_Play_Runtime_SEEK_TIME),
+	}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

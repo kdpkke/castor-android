@@ -1,6 +1,7 @@
 package lend
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -68,7 +69,7 @@ func lentDevice() *machine.Machine[deviceState, deviceEvent] {
 	return machine.New("lent device", noStream, nil, []machine.Edge[deviceState, deviceEvent]{
 		{On: streamHanded, From: []deviceState{noStream, playing, held}, To: playing},
 		{On: streamLeft, From: []deviceState{playing, held}, To: noStream},
-		{On: holdBegun, From: []deviceState{playing, held}, To: held},
+		{On: holdBegun, From: []deviceState{playing}, To: held},
 		{On: holdEnded, From: []deviceState{held}, To: playing},
 	}, nil)
 }
@@ -96,6 +97,8 @@ type Device struct {
 	original bool
 	// askedAt is the last time anyone asked where the device plays, saidAt the last it answered.
 	askedAt, saidAt time.Time
+	// followEvery is how often Follow asks, health.HeadEvery when zero.
+	followEvery time.Duration
 	// pressed is the viewer's last pause or resume pressed while the device had no stream, as while castor prepares
 	// one from where they moved the cast, or a renderer keeps Play waiting; the next stream handed takes it.
 	pressed *bool
@@ -251,18 +254,21 @@ func (d *Device) leaveStream() {
 
 // hold is who holds the device now, paused while anyone does.
 func (d *Device) hold(ctx context.Context, holders Holder) {
+	before := d.holders
 	d.holders = holders
-	if holders != 0 {
+	switch {
+	case before == 0 && holders != 0:
 		d.moves.Take(ctx, holdBegun)
-		return
+	case before != 0 && holders == 0:
+		d.moves.Take(ctx, holdEnded)
 	}
-	d.moves.Take(ctx, holdEnded)
 }
 
 func (d *Device) streaming() bool { return !d.moves.Is(noStream) }
 
 // Pause and Resume are castor's hold while its read gets ahead.
-func (d *Device) Pause(ctx context.Context) error  { return d.Hold(ctx, Castor, true) }
+func (d *Device) Pause(ctx context.Context) error { return d.Hold(ctx, Castor, true) }
+
 func (d *Device) Resume(ctx context.Context) error { return d.Hold(ctx, Castor, false) }
 
 // errPauseless refuses a pause on a device that refused one before as a control it does not have.
@@ -372,9 +378,13 @@ func (d *Device) Seek(ctx context.Context, at time.Duration) error {
 	return nil
 }
 
+// FollowEvery has Follow ask where the device plays each interval rather than every health.HeadEvery, as an app that
+// draws the position asks for it (Android extension). It is set before Follow runs.
+func (d *Device) FollowEvery(interval time.Duration) { d.followEvery = interval }
+
 // Follow keeps the position shown in playback controls current, independently of the health sampler.
 func (d *Device) Follow(ctx context.Context) {
-	const interval = time.Second
+	interval := cmp.Or(d.followEvery, health.HeadEvery)
 	timer := time.NewTimer(interval)
 	defer timer.Stop()
 	defer d.moves.End(context.WithoutCancel(ctx))
@@ -390,14 +400,15 @@ func (d *Device) Follow(ctx context.Context) {
 			wait = time.Until(d.askedAt.Add(interval))
 		}
 		d.mu.Unlock()
-		if wait <= 0 {
-			asking, cancel := context.WithTimeout(ctx, health.HeadEvery)
-			d.Position(asking)
-			cancel()
-			wait = interval
+		if wait > 0 {
+			timer.Reset(wait)
+			continue
 		}
-		// A recent position request sets the next deadline instead of skipping a whole tick.
-		timer.Reset(wait)
+		timer.Reset(interval)
+
+		asking, cancel := context.WithTimeout(ctx, health.HeadEvery)
+		d.Position(asking)
+		cancel()
 	}
 }
 

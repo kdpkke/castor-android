@@ -128,7 +128,7 @@ func (Family) Connect(ctx context.Context, info device.Info) (device.Device, err
 	streamed(caps, sinks)
 	slog.InfoContext(ctx, "dlna transport", "device", loc.Device.FriendlyName, "service", transport.Service.ServiceType,
 		"control", transport.Service.ControlURL.Str)
-	return &session{transport: transport, caps: caps, sinks: sinks}, nil
+	return &session{transport: transport, caps: caps, sinks: sinks, patience: heldPlayPatience}, nil
 }
 
 // Capabilities asks the renderer's ConnectionManager what it plays, which reads and changes nothing on screen.

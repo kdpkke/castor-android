@@ -22,6 +22,7 @@ import (
 // run finds the source's streams, readies them and casts them on d, then ends with how that went.
 func (c *cast) run(d *lend.Device) {
 	defer awake.Hold()()
+	d.FollowEvery(time.Second)
 	go d.Follow(c.ctx)
 	c.end(eventEnd, outcome(c.ctx, c.play(d)))
 }

@@ -107,7 +107,11 @@ func (r Republisher) republish(parent context.Context, program media.Program) (r
 }
 
 // Probe scopes inspection to one reading and records any source envelope it decoded.
-func (r Republisher) Probe(ctx context.Context, program media.Program, inspect func(media.Program) media.Prober) (info media.ProbeInfo, reach media.Reach, err error) {
+func (r Republisher) Probe(
+	ctx context.Context,
+	program media.Program,
+	inspect func(media.Program) media.Prober,
+) (info media.ProbeInfo, reach media.Reach, err error) {
 	reading, err := r.republish(ctx, program)
 	if err != nil {
 		return info, reach, err

@@ -53,7 +53,7 @@ func (o EncodeOptions) KeepsTracks() bool {
 
 func encodeInputArgs(in EncodeInput, keepTimeline bool) []string {
 	if !in.piped {
-		return sourceInputArgs(in.source, keepTimeline)
+		return sourceInputArgs(in.source, keepTimeline, false)
 	}
 	args := paceArgs(in.pace, false)
 	args = append(args, demuxFlags...)

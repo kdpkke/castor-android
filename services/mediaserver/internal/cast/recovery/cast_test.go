@@ -583,7 +583,8 @@ func broke(copied media.Axes) Outcome {
 // unheard is the Turns of a cast nobody follows.
 type unheard struct{}
 
-func (unheard) Attempting(int)          {}
+func (unheard) Attempting(int) {}
+
 func (unheard) Revising(Action, string) {}
 
 // A resolver can finish after cancellation; recovery must not start another
@@ -603,6 +604,7 @@ func (r *cancellingResolver) Resolve(ctx context.Context, s *source.Stream, chos
 	}
 	return source.Resolution{}, ctx.Err()
 }
+
 func TestCancellationDuringResolutionStartsNoFurtherWork(t *testing.T) {
 	for _, success := range []bool{false, true} {
 		ctx, cancel := context.WithCancelCause(t.Context())
@@ -1037,7 +1039,7 @@ func TestARunOfSeeksMovesTheCastOnceToTheLast(t *testing.T) {
 			}
 			time.Sleep(300 * time.Millisecond)
 		}
-		time.Sleep(2 * seekSettle)
+		time.Sleep(2 * time.Second)
 		close(finish)
 		if err := <-cast; err != nil {
 			t.Fatalf("cast: %v", err)
@@ -1050,4 +1052,108 @@ func TestARunOfSeeksMovesTheCastOnceToTheLast(t *testing.T) {
 			t.Errorf("attempts started at %v, want the first and one from the last seek, 2m42s", starts)
 		}
 	})
+}
+
+func TestSeekSettlementJoinsTheAttemptAndHonorsCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		release := make(chan struct{})
+		run := runnerFunc(func(ctx context.Context, _ Attempt) Outcome {
+			<-ctx.Done()
+			<-release
+			return Outcome{Err: context.Cause(ctx)}
+		})
+		seeks := make(chan Seek)
+		done := make(chan *Attempt, 1)
+		go func() {
+			_, next := steer(ctx, run, Attempt{Origin: source.Origin{Duration: time.Hour}}, seeks)
+			done <- next
+		}()
+		accepted := make(chan error, 1)
+		for _, step := range []struct {
+			at   time.Duration
+			want error
+			wait time.Duration
+		}{
+			{time.Minute, nil, 2 * seekSettle},
+			{2 * time.Minute, nil, 0},
+			{time.Hour, ErrNoPosition, 0},
+		} {
+			seeks <- Seek{At: step.at, Accepted: accepted, Leaving: func() {}}
+			if err := <-accepted; !errors.Is(err, step.want) {
+				t.Fatalf("seek to %v: got %v, want %v", step.at, err, step.want)
+			}
+			time.Sleep(step.wait)
+		}
+		cancel()
+		synctest.Wait()
+		select {
+		case <-done:
+			t.Fatal("returned before the previous attempt stopped")
+		default:
+		}
+		start := time.Now()
+		close(release)
+		next := <-done
+		if next == nil || next.Program.Start != 2*time.Minute || time.Since(start) != 0 {
+			t.Fatalf("next attempt %v, waited %v after cancellation", next, time.Since(start))
+		}
+	})
+}
+
+func TestSeekPreservesIndependentCleanupFailures(t *testing.T) {
+	cleanup, stopped := errors.New("storage close failed"), errors.New("cast stopped")
+	for _, tc := range []struct {
+		name     string
+		failure  error
+		stop     bool
+		attempts int
+	}{
+		{"clean interruption", nil, false, 2},
+		{"clean interruption followed by stop", nil, true, 1},
+		{"failed cleanup", cleanup, false, 1},
+		{"failed cleanup followed by stop", cleanup, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancelCause(t.Context())
+				defer cancel(nil)
+				head := link(t, "https://cdn.example/one.m3u8")
+				seeks := make(chan Seek)
+				in := Intent{Turns: unheard{}, Candidates: []*source.Stream{head}, Deadline: 30 * time.Second, Seeks: seeks}
+				calls := 0
+				run := runnerFunc(func(ctx context.Context, _ Attempt) Outcome {
+					calls++
+					if calls > 1 {
+						return delivered
+					}
+					<-ctx.Done()
+					if tc.stop {
+						cancel(stopped)
+					}
+					return Outcome{Err: &Interrupted{Cause: context.Cause(ctx), Failure: tc.failure}, Evidence: Evidence{Cancelled: true}}
+				})
+				done := make(chan error, 1)
+				go func() { done <- Cast(ctx, in, run, publishing(head, ladder(), source.Rendition{})) }()
+				accepted := make(chan error, 1)
+				seeks <- Seek{At: time.Minute, Accepted: accepted, Leaving: func() {}}
+				if err := <-accepted; err != nil {
+					t.Fatal(err)
+				}
+				err := <-done
+				if calls != tc.attempts || errors.Is(err, stopped) != tc.stop || errors.Is(err, cleanup) != (tc.failure != nil) {
+					t.Fatalf("got %d attempts, error %v", calls, err)
+				}
+				if tc.failure != nil {
+					interrupted, ok := errors.AsType[*Interrupted](err)
+					if !ok || !errors.Is(interrupted.Failure, cleanup) {
+						t.Fatalf("lost interruption detail: %v", err)
+					}
+				} else if !tc.stop && err != nil {
+					t.Fatalf("clean seek failed: %v", err)
+				}
+			})
+		})
+	}
 }

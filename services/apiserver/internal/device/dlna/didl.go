@@ -124,7 +124,10 @@ func buildDIDLMetadata(entry sinkEntry, playback device.Playback, samsung bool) 
 		},
 	}
 	if caption := shownCaption(playback.Play.GetCaptions()); caption != nil {
-		item.Item.Res = append(item.Item.Res, didlRes{ProtocolInfo: "http-get:*:text/" + captionKinds[caption.GetFormat()] + ":*", Value: caption.GetUrl()})
+		item.Item.Res = append(item.Item.Res, didlRes{
+			ProtocolInfo: "http-get:*:text/" + captionKinds[caption.GetFormat()] + ":*",
+			Value:        caption.GetUrl(),
+		})
 		if samsung && caption.GetFormat() == mediav1.CaptionFormat_CAPTION_FORMAT_SRT {
 			item.SEC = "http://www.sec.co.kr/"
 			item.Item.Caption = &samsungCaption{Type: "srt", URL: caption.GetUrl()}

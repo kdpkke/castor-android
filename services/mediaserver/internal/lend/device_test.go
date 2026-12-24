@@ -15,6 +15,7 @@ import (
 	mediav1 "github.com/stupside/castor/gen/castor/media/v1"
 	castorv1 "github.com/stupside/castor/gen/castor/v1"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/execute"
+	"github.com/stupside/castor/services/mediaserver/internal/cast/health"
 	"github.com/stupside/castor/services/mediaserver/internal/media"
 )
 
@@ -221,7 +222,7 @@ func TestThePlayheadIsInTheWholeMediaNotTheStreamHanded(t *testing.T) {
 	})
 }
 
-func TestFollowingAPlayingDevicePublishesItsPositionEachSecond(t *testing.T) {
+func TestFollowingAPlayingDevicePublishesItsPositionEachIntervalAskedFor(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := &remote{}
 		d := r.device(t, 30*time.Second)
@@ -235,6 +236,7 @@ func TestFollowingAPlayingDevicePublishesItsPositionEachSecond(t *testing.T) {
 		if err := d.Play(ctx, fromAMinuteIn); err != nil {
 			t.Fatal(err)
 		}
+		d.FollowEvery(time.Second)
 		go d.Follow(ctx)
 		synctest.Wait()
 		for second := 1; second <= 3; second++ {
@@ -257,6 +259,39 @@ func TestFollowingAPlayingDevicePublishesItsPositionEachSecond(t *testing.T) {
 		synctest.Wait()
 		if got := published(); got != 5 {
 			t.Fatalf("one second after the health sampler, published %d playheads, want 5", got)
+		}
+	})
+}
+
+func TestFollowPollsOneIntervalAfterAnIndependentReading(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := &remote{}
+		d := r.device(t, 30*time.Second)
+		published := func() int {
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			return len(r.heads)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		if err := d.Play(ctx, fromAMinuteIn); err != nil {
+			t.Fatal(err)
+		}
+		go d.Follow(ctx)
+		synctest.Wait()
+		time.Sleep(health.HeadEvery / 2)
+		if _, _, ok := d.Position(ctx); !ok {
+			t.Fatal("independent position reading failed")
+		}
+		time.Sleep(health.HeadEvery / 2)
+		synctest.Wait()
+		if got := published(); got != 1 {
+			t.Fatalf("position reports before the interval elapsed = %d, want 1", got)
+		}
+		time.Sleep(health.HeadEvery / 2)
+		synctest.Wait()
+		if got := published(); got != 2 {
+			t.Fatalf("position reports one interval after the independent reading = %d, want 2", got)
 		}
 	})
 }
@@ -537,7 +572,9 @@ func TestTheDeviceIsHeldExactlyWhileSomeoneHoldsItAndNeverWithoutAStream(t *test
 		holders Holder
 	}{
 		{"it plays what it was handed", func() {}, playing, 0},
+		{"the viewer resumes an already playing device", func() { _ = d.Hold(t.Context(), Viewer, false) }, playing, 0},
 		{"castor holds it", func() { _ = d.Hold(t.Context(), Castor, true) }, held, Castor},
+		{"castor repeats its hold", func() { _ = d.Hold(t.Context(), Castor, true) }, held, Castor},
 		{"the viewer holds it too", func() { _ = d.Hold(t.Context(), Viewer, true) }, held, Castor | Viewer},
 		{"castor lets go while the viewer holds", func() { _ = d.Hold(t.Context(), Castor, false) }, held, Viewer},
 		{"the viewer lets go", func() { _ = d.Hold(t.Context(), Viewer, false) }, playing, 0},

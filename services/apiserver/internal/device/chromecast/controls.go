@@ -2,6 +2,7 @@ package chromecast
 
 import (
 	"context"
+	"encoding/json/v2"
 	"fmt"
 	"log/slog"
 	"time"
@@ -17,6 +18,24 @@ func (s *session) Controls() device.Controls {
 		return device.Controls{}
 	}
 	return device.Controls{Pause: s.watch.commands&1 != 0, Seek: s.watch.commands&2 != 0}
+}
+
+// hearCommands keeps the commands the receiver says the media session it plays supports.
+func (p *playback) hearCommands(kind string, payload []byte) {
+	var controls struct {
+		Status []struct {
+			MediaSessionID int     `json:"mediaSessionId"`
+			Commands       *uint64 `json:"supportedMediaCommands"`
+		} `json:"status"`
+	}
+	if kind != msgMediaStatus || json.Unmarshal(payload, &controls) != nil {
+		return
+	}
+	for _, status := range controls.Status {
+		if status.MediaSessionID == p.mediaSession && status.Commands != nil {
+			p.commands = *status.Commands
+		}
+	}
 }
 
 type seekCommand struct {

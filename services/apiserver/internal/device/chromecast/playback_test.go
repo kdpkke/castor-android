@@ -2,6 +2,7 @@ package chromecast
 
 import (
 	"errors"
+	"io"
 	"net"
 	"testing"
 
@@ -70,6 +71,16 @@ func TestChromecastPlaybackState(t *testing.T) {
 	}
 }
 
+func TestFinishedPlaybackDoesNotAskForCaptions(t *testing.T) {
+	p := newPlayback(t.Context(), "movie", "receiver", true)
+	p.hear(messageHeader{}, []byte(`{"type":"MEDIA_STATUS","status":[{"mediaSessionId":7,"media":{"contentId":"movie"},"playerState":"PLAYING"}]}`))
+	finished := []byte(`{"type":"MEDIA_STATUS","status":[{"mediaSessionId":7,"playerState":"IDLE","idleReason":"FINISHED",
+		"media":{"tracks":[{"trackId":3,"type":"TEXT"}]}}]}`)
+	if command, ok := p.hear(messageHeader{}, finished); ok || !p.life.Over() {
+		t.Fatalf("finished playback over=%v, requested captions=%v (%+v)", p.life.Over(), ok, command)
+	}
+}
+
 func TestChromecastAnswersWhenTheCastEnds(t *testing.T) {
 	devicetest.AwaitsTheCastsEnd(t, func() device.Device {
 		return &session{ch: &channel{gone: make(chan struct{})}}
@@ -82,8 +93,12 @@ func TestAChromecastThatDropsTheConnectionIsGone(t *testing.T) {
 	dev.ch = newChannel(near, dev.watchMessage)
 	t.Cleanup(func() { _ = dev.Close() })
 	_ = far.Close()
-	if _, gone := errors.AsType[*device.Gone](dev.AwaitEnd(t.Context())); !gone {
-		t.Error("a receiver that went away mid-cast is not reported gone, so the cast outlives it")
+	gone, isGone := errors.AsType[*device.Gone](dev.AwaitEnd(t.Context()))
+	if !isGone {
+		t.Fatal("a receiver that went away mid-cast is not reported gone, so the cast outlives it")
+	}
+	if !errors.Is(gone, io.EOF) {
+		t.Errorf("gone for %v, want the receiver's close as the cause the cast reports", gone.Err)
 	}
 }
 

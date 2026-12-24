@@ -116,20 +116,9 @@ func (p *playback) hear(h messageHeader, payload []byte) (editTracksInfo, bool) 
 		return editTracksInfo{}, false
 	}
 	p.apply(&response)
-	var controls struct {
-		Status []struct {
-			MediaSessionID int     `json:"mediaSessionId"`
-			Commands       *uint64 `json:"supportedMediaCommands"`
-		} `json:"status"`
-	}
-	if response.Type == msgMediaStatus && json.Unmarshal(payload, &controls) == nil {
-		for _, status := range controls.Status {
-			if status.MediaSessionID == p.mediaSession && status.Commands != nil {
-				p.commands = *status.Commands
-			}
-		}
-	}
-	return p.showCaptions(reportedTracks(payload, p.mediaSession))
+	// Android extension: the commands the receiver says it supports, for its remote.
+	p.hearCommands(response.Type, payload)
+	return p.showCaptions(payload)
 }
 
 // apply turns a message into what it says of the device, and ends the Play once that ends it.
@@ -176,11 +165,11 @@ func (p *playback) observe(status castmedia.Media) {
 }
 
 // showCaptions is the command that shows the playlist's own caption track once the receiver reports it.
-func (p *playback) showCaptions(tracks []track) (editTracksInfo, bool) {
-	if p.captions == nil || !p.captions.Is(captionsListed) {
+func (p *playback) showCaptions(payload []byte) (editTracksInfo, bool) {
+	if p.captions == nil || !p.captions.Is(captionsListed) || p.life.Over() {
 		return editTracksInfo{}, false
 	}
-	for _, t := range tracks {
+	for _, t := range reportedTracks(payload, p.mediaSession) {
 		if t.Type == trackText && p.captions.Take(p.identity, captionsShown) {
 			return editTracksInfo{Type: msgEditTracks, MediaSessionID: p.mediaSession, ActiveTrackIDs: []int{t.TrackID}}, true
 		}

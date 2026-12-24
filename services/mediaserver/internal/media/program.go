@@ -265,12 +265,14 @@ func (p Program) whole() bool {
 		return false
 	}
 	for _, track := range p.Tracks {
-		if track.Index == 0 {
-			continue
+		// A receiver follows the container's default even when track zero was selected.
+		index := 0
+		if track.Kind == TrackAudio {
+			if info, measured := p.Measurement(); measured {
+				index = DefaultAudioIndex(info.AudioTracks)
+			}
 		}
-		// The file itself can select a later audio track when the container marks it as default.
-		info, measured := p.Measurement()
-		if track.Kind != TrackAudio || !measured || track.Index != DefaultAudioIndex(info.AudioTracks) {
+		if track.Index != index {
 			return false
 		}
 	}

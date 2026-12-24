@@ -68,7 +68,11 @@ func Cast(ctx context.Context, in Intent, run Runner, resolver SourceResolver) e
 
 		out, sought := steer(ctx, run, a, in.Seeks)
 		if sought != nil {
-			// The viewer moved: what this attempt became says nothing of the next.
+			// A seek supersedes playback failures, but the next attempt needs
+			// the previous one to have released its resources successfully.
+			if interrupted, ok := errors.AsType[*Interrupted](out.Err); ok && interrupted.Failure != nil {
+				return cancellation(ctx, out.Err)
+			}
 			slog.InfoContext(ctx, "the viewer moved the cast", "to", sought.Program.Start)
 			led.admit(*sought)
 			left = nil
@@ -83,13 +87,7 @@ func Cast(ctx context.Context, in Intent, run Runner, resolver SourceResolver) e
 
 		f := classify(a, out, tried)
 		if f.kind == cancelled {
-			// Cancellation explains why work stopped; it must not erase a
-			// separate failure returned after the attempt joined its resources.
-			cause := context.Cause(ctx)
-			if cause == nil || errors.Is(out.Err, cause) {
-				return out.Err
-			}
-			return errors.Join(cause, out.Err)
+			return cancellation(ctx, out.Err)
 		}
 
 		revisionCtx, finish := telemetry.Start(ctx, telemetry.Recovery)
@@ -122,113 +120,80 @@ func Cast(ctx context.Context, in Intent, run Runner, resolver SourceResolver) e
 	}
 }
 
+// cancellation preserves both the cast's stop cause and the attempt's failure.
+func cancellation(ctx context.Context, err error) error {
+	cause := context.Cause(ctx)
+	if cause == nil || errors.Is(err, cause) {
+		return err
+	}
+	return errors.Join(cause, err)
+}
+
 var errSought = errors.New("the viewer moved the cast")
 
-// seekSettle is how long the seeks a viewer makes one after another are gathered into one, the last of them: each
-// seek starts the cast over, reading and measuring the source again, which a run of taps on a timeline would repeat.
+// Wait briefly after the last seek before reopening and measuring the source.
+// Android extension: a run of taps on the app's ±10 s buttons is slower than upstream's 400 ms.
 const seekSettle = time.Second
 
-// steer runs a until it ends or a seek cuts it short, returning the attempt from the last seek of the run that cut it.
-// A seek the attempt makes within what it plays, as its mover says it did, cuts nothing, nor does a pause it holds there.
+// steer joins the current attempt before starting the last accepted seek.
+// A nil timeout disables the quiet period until the first valid seek.
+// Android extension: a seek the attempt makes within what it plays, as its mover says it did, cuts nothing, nor does a
+// pause it holds there; a held seek that does cut waits, with no attempt, for the seek that resumes the cast.
 func steer(ctx context.Context, run Runner, a Attempt, seeks <-chan Seek) (Outcome, *Attempt) {
 	attempt, cut := context.WithCancelCause(ctx)
 	defer cut(nil)
+
 	movers := make(chan Mover)
 	a.Movers = movers
 	var mover Mover
+
 	ran := make(chan Outcome, 1)
 	go func() { ran <- run.Run(attempt, a) }()
-	// within has the attempt make s itself: a seek within the media, or a pause there, for which the attempt keeps its read.
-	within := func(s Seek) bool {
-		if mover == nil {
-			return false
-		}
-		if _, ok := a.at(s.At); !ok || !mover(s.At, s.Hold, s.Leaving) {
-			return false
-		}
-		s.Accepted <- nil
-		return true
-	}
-	// held is whether the last seek taken holds the attempt it moves the cast to.
-	held := false
-	// take answers a seek, returning where it moves the cast; a seek outside the media is refused and moves nothing.
-	take := func(s Seek) (Attempt, bool) {
-		next, ok := a.at(s.At)
-		if !ok {
-			s.Accepted <- fmt.Errorf("%w: %s", ErrNoPosition, s.At)
-			return Attempt{}, false
-		}
-		s.Leaving()
-		held = s.Hold
-		s.Accepted <- nil
-		return next, true
-	}
-	for {
-		select {
-		case out := <-ran:
-			return out, nil
-		case m := <-movers:
-			mover = m
-		case s := <-seeks:
-			if within(s) {
-				if s.Hold {
-					slog.InfoContext(ctx, "the attempt that plays keeps what it read while the viewer's pause holds the cast", "at", s.At)
-				} else {
-					slog.InfoContext(ctx, "the attempt that plays moved the cast within what it read", "to", s.At)
-				}
-				continue
-			}
-			next, ok := take(s)
-			if !ok {
-				continue
-			}
-			cut(errSought)
-			out, next, merged := settle(ctx, ran, seeks, take, next)
-			if merged > 1 {
-				slog.InfoContext(ctx, "the viewer's seeks were merged into the last", "seeks", merged, "to", next.Program.Start)
-			}
-			if held {
-				slog.InfoContext(ctx, "the cast waits, with no attempt, for the viewer to resume it", "at", next.Program.Start)
-			}
-			// Each seek moves where the held cast starts; the first that does not hold starts it.
-			for held && ctx.Err() == nil {
-				select {
-				case s := <-seeks:
-					if later, ok := take(s); ok {
-						next = later
-					}
-				case <-ctx.Done():
-				}
-			}
-			next.Try = a.Try + 1
-			return out, &next
-		}
-	}
-}
 
-// settle waits for the cut attempt to join and for the viewer to stop seeking, whichever comes last; each later seek
-// replaces the one before. A cast cancelled meanwhile waits for nothing more than the attempt.
-func settle(ctx context.Context, ran <-chan Outcome, seeks <-chan Seek, take func(Seek) (Attempt, bool), next Attempt) (Outcome, Attempt, int) {
-	quiet := time.NewTimer(seekSettle)
-	defer quiet.Stop()
 	var out Outcome
-	merged, joined, settled := 1, false, false
-	for !joined || !settled {
+	var next *Attempt
+	var timeout <-chan time.Time
+	held := false
+	for ran != nil || timeout != nil || held {
 		select {
 		case out = <-ran:
-			joined, ran = true, nil
-		case s := <-seeks:
-			if later, ok := take(s); ok {
-				next, merged = later, merged+1
-				quiet.Reset(seekSettle)
+			ran = nil
+		case mover = <-movers:
+		case s, open := <-seeks:
+			if !open {
+				seeks, timeout, held = nil, nil, false
+				continue
 			}
-		case <-quiet.C:
-			settled = true
+			if next == nil && ran != nil && a.moves(ctx, mover, s) {
+				continue
+			}
+
+			target, ok := a.at(s.At)
+			if !ok {
+				s.Accepted <- fmt.Errorf("%w: %s", ErrNoPosition, s.At)
+				continue
+			}
+
+			// The seek that resumes a cast already waiting for it has nothing left to settle.
+			resumes := held && ran == nil && timeout == nil
+			target.Try = a.Try + 1
+			next, held = &target, s.Hold
+			s.Leaving()
+			s.Accepted <- nil
+			cut(errSought)
+			if !resumes {
+				timeout = time.After(seekSettle)
+			}
+		case <-timeout:
+			timeout = nil
 		case <-ctx.Done():
-			settled, seeks = true, nil
+			if ran != nil {
+				out = <-ran
+			}
+			return out, next
 		}
 	}
-	return out, next, merged
+	return out, next
 }
 
 // climbWait is none for the best ranked link, for a live one, which has no place to resume at on another, and once a climb found none to read.

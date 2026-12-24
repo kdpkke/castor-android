@@ -61,10 +61,26 @@ func (s ProgramSource) inputs() iter.Seq2[media.InputID, sourceInput] {
 }
 
 func (s ProgramSource) outputArgs() []string {
-	if s.program.EndPolicy == media.EndAtShortest {
-		return []string{"-shortest"}
+	if s.program.EndPolicy != media.EndAtShortest {
+		return nil
 	}
-	return nil
+
+	args := []string{"-shortest"}
+	if len(s.program.Inputs) < 2 {
+		return args
+	}
+	for _, input := range s.program.Inputs {
+		if !input.Fetch.Live || s.plan[input.ID].Pace.Realtime <= 0 {
+			return args
+		}
+	}
+
+	// With video lookahead, -shortest can stall audio reads for its entire
+	// buffer. Even a one-second buffer lost segments at a live restart.
+	// At 100 ms both paced tracks kept up. Unpaced inputs need the default
+	// buffer to stop accurately at the shorter track.
+	const liveBuffer = 100 * time.Millisecond
+	return append(args, "-shortest_buf_duration", formatSeconds(liveBuffer))
 }
 
 // ProbeInputs is each input as ffprobe must open it to measure what this source's read will.
@@ -151,8 +167,8 @@ func readArgs(p fetch.Policy, backoff time.Duration) []string {
 // demuxFlags are terms all inputs use (generate timestamps, drop corrupt packets).
 var demuxFlags = []string{"-fflags", "+genpts+discardcorrupt"}
 
-// sourceInputArgs renders each input with its fetch policy, headers, pace, and where it is read from.
-func sourceInputArgs(source ProgramSource, keepTimeline bool) []string {
+// sourceInputArgs renders each input with its fetch policy, headers, pace, and where it is read from; teed is a read whose sound is also decoded for transcription.
+func sourceInputArgs(source ProgramSource, keepTimeline, teed bool) []string {
 	var args []string
 	// A seam's jump is a discontinuity, not a gap (the default 10s stretches it); ffmpeg holds it for the whole read.
 	if source.program.Seamed() {
@@ -162,16 +178,20 @@ func sourceInputArgs(source ProgramSource, keepTimeline bool) []string {
 		args = append(args, demuxFlags...)
 		args = append(args, paceArgs(input.fetch.Pace, source.binary.Catchup)...)
 		args = append(args, OpenArgs(source.open, input.headers, input.contentType, input.fetch)...)
-		args = append(args, seekArgs(source.program.Start, input.offset, keepTimeline)...)
+		args = append(args, seekArgs(source.program.Start, input.offset, keepTimeline, teed)...)
 		args = append(args, "-i", input.url.String())
 	}
 	return args
 }
 
 // seekArgs open an input at start; offset realigns an input ffmpeg rebased to zero, which a kept timeline's raw timestamps already align.
-func seekArgs(start, offset time.Duration, keepTimeline bool) []string {
+// A copied stream begins at the keyframe before start, so a teed sound begins there too instead of trimmed to start: both share one clock.
+func seekArgs(start, offset time.Duration, keepTimeline, teed bool) []string {
 	var args []string
 	if start > 0 {
+		if teed {
+			args = append(args, "-noaccurate_seek")
+		}
 		args = append(args, "-ss", formatSeconds(start))
 	}
 	if offset != 0 && !keepTimeline {

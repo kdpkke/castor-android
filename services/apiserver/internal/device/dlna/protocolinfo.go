@@ -3,6 +3,7 @@ package dlna
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -28,54 +29,66 @@ type sinkEntry struct {
 
 // negotiateCaps asks the device what it accepts over ConnectionManager GetProtocolInfo.
 // Renderers without usable answers retain the conservative MPEG-TS path from 1.9.x.
-func negotiateCaps(ctx context.Context, loc *goupnp.RootDevice, u *url.URL) (*mediav1.Capabilities, map[mediav1.Container]sinkEntry, error) {
-	if err := ctx.Err(); err != nil {
+func negotiateCaps(
+	ctx context.Context,
+	loc *goupnp.RootDevice,
+	u *url.URL,
+) (*mediav1.Capabilities, map[mediav1.Container]sinkEntry, error) {
+	if err := context.Cause(ctx); err != nil {
 		return nil, nil, err
 	}
-	samsung := samsungRenderer(loc)
-	fallback := func() (*mediav1.Capabilities, map[mediav1.Container]sinkEntry, error) {
-		caps, sinks := fallbackCaps()
-		withRendererCaptions(caps, samsung)
-		return caps, sinks, nil
+	sink, err := querySink(ctx, loc, u)
+	if cause := context.Cause(ctx); cause != nil {
+		return nil, nil, fmt.Errorf("asking the device what it plays: %w", errors.Join(cause, err))
 	}
+	// Android extension: the sink is the device's own word on what it plays, which every compatibility report needs verbatim.
 	identity := describe(loc)
-	manager, err := findService(loc, u, "ConnectionManager")
-	if err != nil {
-		slog.WarnContext(ctx, "DLNA ConnectionManager unavailable; using conservative capabilities", append(identity, "error", err)...)
-		return fallback()
-	}
-	queryCtx, cancel := context.WithTimeout(ctx, capsTimeout)
-	defer cancel()
-
-	response := &struct{ Source, Sink string }{}
-	if err := manager.SOAPClient.PerformActionCtx(
-		queryCtx, manager.Service.ServiceType, "GetProtocolInfo", nil, response); err != nil {
-		if ctx.Err() != nil {
-			return nil, nil, fmt.Errorf("asking the device what it plays: %w", err)
-		}
-		slog.WarnContext(ctx, "DLNA GetProtocolInfo failed; using conservative capabilities", append(identity, "error", err)...)
-		return fallback()
-	}
-	// The sink is the device's own word on what it plays, which every compatibility report needs verbatim.
-	slog.DebugContext(ctx, "DLNA sink protocolInfo", append(identity, "sink", response.Sink)...)
-	caps, sinks := parseSinkProtocolInfo(response.Sink)
+	slog.DebugContext(ctx, "DLNA sink protocolInfo", append(identity, "sink", sink)...)
+	caps, sinks := parseSinkProtocolInfo(sink)
 	if len(caps.Formats) == 0 {
-		message := "DLNA sink contains no supported playback envelope; using conservative capabilities"
-		if listsSoundOnly(response.Sink) {
+		message := "DLNA sink unavailable or unsupported, using conservative capabilities"
+		if listsSoundOnly(sink) {
 			message = "the device plays sound only, in no format castor makes (ADTS AAC or WAV); it will likely refuse the conservative capabilities used instead"
 		}
-		slog.WarnContext(ctx, message, append(identity, "sink", response.Sink)...)
-		return fallback()
+		slog.WarnContext(ctx, message, append(identity, "sink", sink, "error", err)...)
+		caps, sinks = fallbackCaps()
+	} else {
+		slog.InfoContext(ctx, "negotiated device capabilities", append(identity, "formats", len(caps.Formats),
+			"containers", containers(caps), "audio_only", audioOnly(caps))...)
 	}
-	withRendererCaptions(caps, samsung)
+	if samsungRenderer(loc) {
+		addSamsungCaptions(caps)
+	}
 	withIndexFirst(caps)
-	slog.InfoContext(ctx, "negotiated device capabilities", append(identity, "formats", len(caps.Formats),
-		"containers", containers(caps), "audio_only", audioOnly(caps), "samsung_captions", samsung)...)
-	if audioOnly(caps) {
-		slog.InfoContext(ctx, "the device plays sound only; a cast sends it the audio track alone", append(identity, "sink", response.Sink)...)
-	}
-
 	return caps, sinks, nil
+}
+
+func querySink(ctx context.Context, loc *goupnp.RootDevice, u *url.URL) (string, error) {
+	manager, err := findService(loc, u, "ConnectionManager")
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(ctx, capsTimeout)
+	defer cancel()
+	var response struct{ Source, Sink string }
+	if err := manager.SOAPClient.PerformActionCtx(ctx, manager.Service.ServiceType, "GetProtocolInfo", nil, &response); err != nil {
+		return "", err
+	}
+	return response.Sink, nil
+}
+
+// samsungRenderer identifies the renderers that use Samsung's SRT extension.
+func samsungRenderer(root *goupnp.RootDevice) bool {
+	return root != nil && strings.Contains(strings.ToLower(root.Device.Manufacturer), "samsung")
+}
+
+func addSamsungCaptions(caps *mediav1.Capabilities) {
+	const srt = mediav1.CaptionFormat_CAPTION_FORMAT_SRT
+	for _, format := range caps.Formats {
+		if format.GetProgressive() != nil && format.GetAv().GetVideo() != nil && !slices.Contains(format.Captions, srt) {
+			format.Captions = append(format.Captions, srt)
+		}
+	}
 }
 
 // describe is the device's identity as its description states it, for every log a compatibility report reads.
@@ -105,21 +118,6 @@ func listsSoundOnly(sink string) bool {
 // audioOnly is a device whose every format carries sound alone.
 func audioOnly(caps *mediav1.Capabilities) bool {
 	return len(caps.GetFormats()) > 0 && !slices.ContainsFunc(caps.GetFormats(), func(f *mediav1.FormatSupport) bool { return f.GetAudio() == nil })
-}
-
-// samsungRenderer identifies the renderers that use Samsung's SRT extension.
-func samsungRenderer(root *goupnp.RootDevice) bool {
-	return root != nil && strings.Contains(strings.ToLower(root.Device.Manufacturer), "samsung")
-}
-
-func withRendererCaptions(caps *mediav1.Capabilities, samsung bool) {
-	if samsung {
-		for _, format := range caps.Formats {
-			if format.GetProgressive() != nil && format.GetAv().GetVideo() != nil {
-				format.Captions = []mediav1.CaptionFormat{mediav1.CaptionFormat_CAPTION_FORMAT_SRT}
-			}
-		}
-	}
 }
 
 // withIndexFirst marks the MP4 of every renderer. DLNA does not say which of them ask for a file's end: a Samsung

@@ -35,8 +35,11 @@ func TestDialFallsBackOnlyAfterARejectedHandshake(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer listener.Close()
-			hellos := make(chan []uint16, 3)
-			groups := make(chan []tls.CurveID, 3)
+			type offer struct {
+				versions []uint16
+				curves   []tls.CurveID
+			}
+			hellos := make(chan offer, 3)
 			go func() {
 				for range tt.wantHellos {
 					conn, err := listener.Accept()
@@ -46,8 +49,7 @@ func TestDialFallsBackOnlyAfterARejectedHandshake(t *testing.T) {
 					server := tls.Server(conn, &tls.Config{
 						Certificates: []tls.Certificate{cert},
 						GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
-							hellos <- slices.Clone(hello.SupportedVersions)
-							groups <- slices.Clone(hello.SupportedCurves)
+							hellos <- offer{slices.Clone(hello.SupportedVersions), slices.Clone(hello.SupportedCurves)}
 							if tt.rejected == 1 && slices.Contains(hello.SupportedCurves, tls.X25519MLKEM768) {
 								tcp := conn.(*net.TCPConn)
 								_ = tcp.SetLinger(0)
@@ -67,8 +69,7 @@ func TestDialFallsBackOnlyAfterARejectedHandshake(t *testing.T) {
 			}()
 			ch, err := dial(t.Context(), listener.Addr().String(), nil)
 			if tt.rejected == 3 {
-				var handshake *handshakeError
-				if !errors.As(err, &handshake) || strings.Contains(err.Error(), "\n") {
+				if _, ok := errors.AsType[*handshakeError](err); !ok || strings.Contains(err.Error(), "\n") {
 					t.Fatalf("dial error = %v, want the wrapped handshake errors on one line", err)
 				}
 			} else {
@@ -81,11 +82,11 @@ func TestDialFallsBackOnlyAfterARejectedHandshake(t *testing.T) {
 				t.Fatalf("received %d ClientHellos, want %d", got, tt.wantHellos)
 			}
 			for i := range tt.wantHellos {
-				versions, curves := <-hellos, <-groups
-				if hybrid := slices.Contains(curves, tls.X25519MLKEM768); hybrid != (i == 0) {
+				hello := <-hellos
+				if hybrid := slices.Contains(hello.curves, tls.X25519MLKEM768); hybrid != (i == 0) {
 					t.Errorf("hello %d has hybrid group = %v", i, hybrid)
 				}
-				if tls13 := slices.Contains(versions, uint16(tls.VersionTLS13)); tls13 != (i < 2) {
+				if tls13 := slices.Contains(hello.versions, uint16(tls.VersionTLS13)); tls13 != (i < 2) {
 					t.Errorf("hello %d offers TLS 1.3 = %v", i, tls13)
 				}
 			}
@@ -103,8 +104,7 @@ func TestDialKeepsTCPFailuresSeparateFromRejectedHandshakes(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = dial(t.Context(), address, nil)
-	var handshake *handshakeError
-	if err == nil || errors.As(err, &handshake) || strings.Contains(err.Error(), "profile classic") {
+	if _, handshake := errors.AsType[*handshakeError](err); err == nil || handshake || strings.Contains(err.Error(), "profile classic") {
 		t.Fatalf("dial error = %v, want only a TCP failure", err)
 	}
 
@@ -132,4 +132,47 @@ func castTestCertificate(t *testing.T) tls.Certificate {
 		t.Fatal(err)
 	}
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+}
+
+func TestDialCancellationDuringHandshakeStopsFallback(t *testing.T) {
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	cause := errors.New("cast stopped")
+	done := make(chan error, 1)
+	go func() {
+		ch, err := dial(ctx, listener.Addr().String(), nil)
+		if ch != nil {
+			_ = ch.Close()
+		}
+		done <- err
+	}()
+	deadline := time.Now().Add(3 * time.Second)
+	if err := listener.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetReadDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Read(make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	cancel(cause)
+	select {
+	case err := <-done:
+		if !errors.Is(err, cause) || strings.Contains(err.Error(), "profile classic") {
+			t.Fatalf("dial returned %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("dial blocked after cancellation")
+	}
 }
