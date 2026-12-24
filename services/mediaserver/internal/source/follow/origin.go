@@ -28,8 +28,10 @@ func (f *feed) read(ctx context.Context, s timeline.Segment) ([]byte, error) {
 		return b, err
 	}
 	body, wrapped, err := f.decoder.Segment(ctx, s, b, f.keyBytes)
-	if wrapped != 0 {
-		f.unwrapped.Or(uint32(wrapped))
+	if err == nil && wrapped != "" {
+		f.mu.Lock()
+		f.unwrapped.Add(wrapped)
+		f.mu.Unlock()
 	}
 	return body, err
 }

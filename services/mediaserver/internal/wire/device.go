@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 
 	"google.golang.org/protobuf/proto"
 
 	mediav1 "github.com/stupside/castor/gen/castor/media/v1"
 	"github.com/stupside/castor/services/mediaserver/internal/media"
+	"github.com/stupside/castor/services/mediaserver/internal/source/hls/envelope"
 )
 
 var audioCodecs = map[mediav1.AudioCodec]media.Codec{
@@ -108,41 +110,36 @@ func FromCapabilities(c *mediav1.Capabilities) media.Capabilities {
 		default:
 			continue
 		}
-		envelope := media.FormatSupport{
+		support := media.FormatSupport{
 			Transport: transport, ServedHeaders: f.GetProgressive().GetServedHeaders(), IndexFirst: f.GetProgressive().GetIndexFirst(),
+			DolbyVisionEntry: f.GetHls().GetDolbyVisionEntry(),
 		}
-		if hls := f.GetHls(); hls != nil {
-			envelope.DolbyVisionEntry = hls.GetDolbyVisionEntry()
-			for _, segment := range hls.GetExtraSegmentFormats() {
-				switch segment {
-				case mediav1.HLSSupport_EXTRA_SEGMENT_FORMAT_TIKTIKPX:
-					envelope.ExtraSegments |= media.HLSExtraSegmentTIKTIKPX
-				}
-			}
+		if slices.Contains(f.GetHls().GetExtraSegmentFormats(), mediav1.HLSSupport_EXTRA_SEGMENT_FORMAT_TIKTIKPX) {
+			support.ExtraSegments.Add(envelope.TIKTIKPX)
 		}
 		if video != nil {
 			v, ok := fromVideo(video)
 			if !ok {
 				continue
 			}
-			envelope.Video = v
+			support.Video = v
 		}
 		if audio != nil {
 			codec, ok := audioCodecs[audio.GetCodec()]
 			if !ok {
 				continue
 			}
-			envelope.Audio = media.AudioSupport{Codec: codec, MaxChannels: int(audio.GetMaxChannels())}
+			support.Audio = media.AudioSupport{Codec: codec, MaxChannels: int(audio.GetMaxChannels())}
 		}
-		if envelope.Video.Codec == "" && envelope.Audio.Codec == "" {
+		if support.Video.Codec == "" && support.Audio.Codec == "" {
 			continue
 		}
 		for _, caption := range f.GetCaptions() {
 			if format, ok := captionFormats[caption]; ok {
-				envelope.Captions = append(envelope.Captions, format)
+				support.Captions = append(support.Captions, format)
 			}
 		}
-		out.Formats = append(out.Formats, envelope)
+		out.Formats = append(out.Formats, support)
 	}
 
 	return out

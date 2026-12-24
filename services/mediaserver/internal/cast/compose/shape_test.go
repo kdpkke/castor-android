@@ -24,14 +24,28 @@ func TestAHandoffOnlyWhenEverythingChecks(t *testing.T) {
 		maxHeight      media.HeightCap
 		ceiling, rate  media.Bitrate
 		wrappedHLS     bool
-		sourceSegments media.HLSExtraSegmentFormat
+		sourceSegments media.SegmentEncodings
 		want           bool
 	}{
 		{name: "a header-free measured file at the ceiling passes through", contentType: media.MP4, height: 1080, maxHeight: 1080, want: true},
 		{name: "ordinary HLS passes through", contentType: media.HLS, height: 1080, maxHeight: 1080, want: true},
-		{name: "observed wrapped HLS stays local", contentType: media.HLS, height: 1080, maxHeight: 1080, sourceSegments: media.HLSExtraSegmentTIKTIKPX},
+		{
+			name:           "observed wrapped HLS stays local",
+			contentType:    media.HLS,
+			height:         1080,
+			maxHeight:      1080,
+			sourceSegments: media.SegmentEncodings{"marked"},
+		},
 		{name: "a device supporting wrapped segments can fetch HLS directly", contentType: media.HLS, height: 1080, maxHeight: 1080, wrappedHLS: true, want: true},
-		{name: "a device supporting wrapped segments can fetch observed wrapped HLS", contentType: media.HLS, height: 1080, maxHeight: 1080, wrappedHLS: true, sourceSegments: media.HLSExtraSegmentTIKTIKPX, want: true},
+		{
+			name:           "a device supporting wrapped segments can fetch observed wrapped HLS",
+			contentType:    media.HLS,
+			height:         1080,
+			maxHeight:      1080,
+			wrappedHLS:     true,
+			sourceSegments: media.SegmentEncodings{"marked"},
+			want:           true,
+		},
 		{name: "an unmeasured program is not assumed decodable", contentType: media.MP4, unmeasured: true},
 		{name: "a manifest declaration cannot authorize handoff", contentType: media.HLS, height: 1080, maxHeight: 1080, declaredOnly: true},
 		{name: "a header-gated source is served", contentType: media.MP4, headers: http.Header{"Referer": {"https://player.example/"}}},
@@ -60,12 +74,18 @@ func TestAHandoffOnlyWhenEverythingChecks(t *testing.T) {
 			if tt.declaredOnly {
 				program.SetDeclaration(media.Declaration{VideoCodec: media.CodecH264, VideoBitDepth: 8, VideoHeight: 1080, AudioCodec: media.CodecAAC})
 			} else if !tt.unmeasured {
-				program.SetMeasurement(media.ProbeInfo{VideoCodec: media.CodecH264, VideoBitDepth: 8, AudioCodec: media.CodecAAC, AudioChannels: 2, SourceSegments: tt.sourceSegments})
+				program.SetMeasurement(media.ProbeInfo{
+					VideoCodec:     media.CodecH264,
+					VideoBitDepth:  8,
+					AudioCodec:     media.CodecAAC,
+					AudioChannels:  2,
+					SourceSegments: tt.sourceSegments,
+				})
 			}
 			device := caps
 			device.Formats = append([]media.FormatSupport(nil), caps.Formats...)
 			if tt.wrappedHLS {
-				device.Formats[1].ExtraSegments = media.HLSExtraSegmentTIKTIKPX
+				device.Formats[1].ExtraSegments = media.SegmentEncodings{"marked"}
 			}
 			shape := Shape{Device: device, Program: program, Height: tt.height, MaxHeight: tt.maxHeight, MaxBitrate: tt.ceiling, Rate: tt.rate}
 			if got := shape.handoff(); got != tt.want {
@@ -91,7 +111,11 @@ func TestANativeOriginalReachesATrialReceiverAsItIs(t *testing.T) {
 		{"a Native Dolby Vision file is handed to the receiver, which judges it", media.MP4, dolbyVision, true, true},
 		{"an Optimized HDR source is still served", media.MP4, dolbyVision, false, false},
 		{"a container the receiver never named is served", media.MKV, dolbyVision, true, false},
-		{"a Native HLS source with an envelope the receiver never named stays local", media.HLS, func() media.ProbeInfo { p := dolbyVision; p.SourceSegments = media.HLSExtraSegmentTIKTIKPX; return p }(), true, false},
+		{"a Native HLS source with an envelope the receiver never named stays local", media.HLS, func() media.ProbeInfo {
+			p := dolbyVision
+			p.SourceSegments = media.SegmentEncodings{"marked"}
+			return p
+		}(), true, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			program, err := media.NewProgram(media.Program{

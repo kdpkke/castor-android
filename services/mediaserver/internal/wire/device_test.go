@@ -2,11 +2,13 @@ package wire
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
 	mediav1 "github.com/stupside/castor/gen/castor/media/v1"
 	"github.com/stupside/castor/services/mediaserver/internal/media"
+	"github.com/stupside/castor/services/mediaserver/internal/source/hls/envelope"
 )
 
 func TestADeviceWithoutAControlFailsAsUnsupportedWithItsOwnAccount(t *testing.T) {
@@ -42,7 +44,7 @@ func TestCapabilitiesPreserveAtomicTransportAndTracks(t *testing.T) {
 	if got.Formats[1].Video.Codec != "" || got.Formats[1].Audio.Codec != media.CodecAC3 || got.Formats[2].Audio.Codec != "" || got.Formats[2].Video.Codec != media.CodecHEVC {
 		t.Fatalf("single-track variants widened: %+v", got)
 	}
-	if got.Formats[1].ExtraSegments != 0 || got.Formats[2].ExtraSegments != media.HLSExtraSegmentTIKTIKPX {
+	if len(got.Formats[1].ExtraSegments) != 0 || !slices.Equal(got.Formats[2].ExtraSegments, media.SegmentEncodings{envelope.TIKTIKPX}) {
 		t.Fatalf("HLS segment support lost: %+v", got.Formats)
 	}
 	if got.Formats[1].DolbyVisionEntry || !got.Formats[2].DolbyVisionEntry {

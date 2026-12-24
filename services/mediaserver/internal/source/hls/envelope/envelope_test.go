@@ -1,4 +1,4 @@
-package hls
+package envelope
 
 import (
 	"bytes"
@@ -78,29 +78,30 @@ func TestHLSSegmentEnvelopes(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		input  []byte
-		format media.HLSExtraSegmentFormat
+		format media.SegmentEncoding
 	}{
-		{"KWP1 RGB", pixelPNG(t, kwp, 255), media.HLSExtraSegmentKWP1},
-		{"KWP1 RGBA and length", beforeIEND(pixelPNG(t, kwp, 127), length), media.HLSExtraSegmentKWP1},
-		{"KWP1 grayscale", g.Bytes(), media.HLSExtraSegmentKWP1},
-		{"raw pixels with length", beforeIEND(pixelPNG(t, ts, 255), tsLength), media.HLSExtraSegmentKWP1},
-		{"raw pixels with row padding", pixelPNG(t, ts, 255), media.HLSExtraSegmentKWP1},
-		{"out of order mixed iTXt", beforeIEND(img, part1, part0), media.HLSExtraSegmentPNGText},
-		{"PNG trailer", append(bytes.Clone(img), ts...), media.HLSExtraSegmentPNGTrailer},
-		{"WebP EXIF", webpExifTestFile(ts), media.HLSExtraSegmentWebPExif},
-		{"raw marker", append([]byte("prefixTIKTIKRAW"), ts...), media.HLSExtraSegmentRawMarker},
-		{"gzip marker", append([]byte("prefixTIKTIKTSGZ"), compressed(t, ts)...), media.HLSExtraSegmentGzipMarker},
+		{"KWP1 RGB", pixelPNG(t, kwp, 255), kwp1},
+		{"KWP1 RGBA and length", beforeIEND(pixelPNG(t, kwp, 127), length), kwp1},
+		{"KWP1 grayscale", g.Bytes(), kwp1},
+		{"raw pixels with length", beforeIEND(pixelPNG(t, ts, 255), tsLength), kwp1},
+		{"raw pixels with row padding", pixelPNG(t, ts, 255), kwp1},
+		{"out of order mixed iTXt", beforeIEND(img, part1, part0), pngText},
+		{"PNG trailer", append(bytes.Clone(img), ts...), PNGTrailer},
+		{"WebP EXIF", webpExifTestFile(ts), webPExif},
+		{"raw marker", append([]byte("prefixTIKTIKRAW"), ts...), rawMarker},
+		{"gzip marker", append([]byte("prefixTIKTIKTSGZ"), compressed(t, ts)...), gzipMarker},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got, format, err := unwrapSegment(c.input)
+			got, format, err := Unwrap(c.input)
 			if err != nil || format != c.format || !bytes.Equal(got, ts) {
-				t.Fatalf("format=%d, bytes=%d, error=%v", format, len(got), err)
+				t.Fatalf("format=%q, bytes=%d, error=%v", format, len(got), err)
 			}
 		})
 	}
 	broken := bytes.Clone(ts)
 	broken[3*tsPacketSize] = 0
 	ordinary := [][]byte{
+		pixelPNG(t, append(bytes.Clone(ts), 0x80), 255), // 0x80 cannot pad the final row, even beside 0xff.
 		webpExifTestFile([]byte("Exif\x00\x00")),
 		webpExifTestFile(broken),
 		append(bytes.Clone(img), broken...),
@@ -109,8 +110,8 @@ func TestHLSSegmentEnvelopes(t *testing.T) {
 		append([]byte("\x00\x00\x00\x10mdatTIKTIKRAW"), ts...),
 	}
 	for i, input := range ordinary {
-		got, kind, err := unwrapSegment(input)
-		if err != nil || kind != 0 || !bytes.Equal(got, input) {
+		got, kind, err := Unwrap(input)
+		if err != nil || kind != "" || !bytes.Equal(got, input) {
 			t.Fatalf("changed ordinary resource %d: %v", i, err)
 		}
 	}
@@ -132,8 +133,8 @@ func TestHLSSegmentEnvelopes(t *testing.T) {
 		"cumulative text expansion":      beforeIEND(img, itxt(t, "payload-0", bytes.Repeat([]byte{'A'}, base64.StdEncoding.EncodedLen(pixelLimit)/2+1), true), itxt(t, "payload-1", bytes.Repeat([]byte{'A'}, base64.StdEncoding.EncodedLen(pixelLimit)/2+1), true)),
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, kind, err := unwrapSegment(input); err == nil || kind != 0 {
-				t.Fatalf("accepted malformed envelope: %d %v", kind, err)
+			if _, kind, err := Unwrap(input); err == nil || kind != "" {
+				t.Fatalf("accepted malformed envelope: %q %v", kind, err)
 			}
 		})
 	}

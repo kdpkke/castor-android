@@ -9,8 +9,8 @@ import (
 
 type ProbeInfo struct {
 	ContentType string
-	// SourceSegments contains the nonstandard HLS envelopes observed while probing.
-	SourceSegments HLSExtraSegmentFormat
+	// SourceSegments contains the extra segment encodings observed while probing.
+	SourceSegments SegmentEncodings
 	BitRate        int64         // the container's own top-level rate, 0 where ffprobe reports none
 	Duration       time.Duration // the declared runtime, 0 for a live edge and where none is reported
 
@@ -149,9 +149,11 @@ func (p ProbeInfo) heard() AudioTrack {
 // presence for facts assembled from selected track metadata rather than
 // directly from a probe's stream descriptors.
 func (p ProbeInfo) HasVideo() bool { return p.VideoPresent || p.VideoCodec != "" }
+
 func (p ProbeInfo) HasAudio() bool { return p.AudioPresent || p.AudioCodec != "" }
 
 func (p ProbeInfo) Clone() ProbeInfo {
+	p.SourceSegments = slices.Clone(p.SourceSegments)
 	if p.VideoStartOffset != nil {
 		offset := *p.VideoStartOffset
 		p.VideoStartOffset = &offset

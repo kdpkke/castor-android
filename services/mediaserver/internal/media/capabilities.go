@@ -152,7 +152,7 @@ type FormatSupport struct {
 	Video         VideoSupport
 	Audio         AudioSupport
 	Captions      []CaptionFormat
-	ExtraSegments HLSExtraSegmentFormat
+	ExtraSegments SegmentEncodings
 	ServedHeaders map[string]string
 	// DolbyVisionEntry is an HLS player that shows Dolby Vision only from a dvh1 sample entry.
 	DolbyVisionEntry bool
@@ -160,62 +160,47 @@ type FormatSupport struct {
 	IndexFirst bool
 }
 
-// HLSExtraSegmentFormat is a bit set, since a playlist can mix segment envelopes.
-type HLSExtraSegmentFormat uint32
+// SegmentEncoding identifies an additional decoding step required by the origin.
+// Adapters name their own encodings. An empty value means no extra step.
+type SegmentEncoding string
 
-const (
-	HLSExtraSegmentTIKTIKPX HLSExtraSegmentFormat = 1 << iota
-	HLSExtraSegmentKWP1
-	HLSExtraSegmentPNGText
-	HLSExtraSegmentPNGTrailer
-	HLSExtraSegmentWebPExif
-	HLSExtraSegmentRawMarker
-	HLSExtraSegmentGzipMarker
-)
+// SegmentEncodings records the distinct requirements of a source or a receiver.
+type SegmentEncodings []SegmentEncoding
 
-func (f FormatSupport) acceptsSourceSegments(container string, p ProbeInfo) bool {
-	return container != HLS || p.SourceSegments&^f.ExtraSegments == 0
+// Add records an encoding once, ignoring ordinary segments.
+func (enc *SegmentEncodings) Add(value SegmentEncoding) {
+	if value != "" && !slices.Contains(*enc, value) {
+		*enc = append(*enc, value)
+	}
 }
 
-// CanPlaySourceIn checks the source's observed HLS segment envelope as well as
+func (enc SegmentEncodings) supports(required SegmentEncodings) bool {
+	for _, value := range required {
+		if !slices.Contains(enc, value) {
+			return false
+		}
+	}
+	return true
+}
+
+// CanPlaySourceIn checks the source's observed segment encodings as well as
 // its tracks. Served output uses CanPlayIn because Castor has already unwrapped it.
 func (c Capabilities) CanPlaySourceIn(container string, p ProbeInfo) bool {
 	// The destination's HDR mode is not established by its codec capability.
 	if p.VideoHDR {
 		return false
 	}
-	return slices.ContainsFunc(c.Formats, func(f FormatSupport) bool {
-		return f.Transport.ContentType() == container && f.accepts(p, c.Deinterlaces) && f.acceptsSourceSegments(container, p)
-	})
-}
-
-// CanHandOff reports whether a self-fetching device may be pointed at the source itself. A Native trial
-// leaves the tracks, HDR included, to the receiver's verdict as a forwarded original does; an HLS source's
-// observed segment envelope still has to be one the device names.
-func (c Capabilities) CanHandOff(container string, p ProbeInfo, preserve bool) bool {
-	if !preserve || !c.NativePlaybackTrial {
-		return c.CanPlaySourceIn(container, p)
-	}
-	return (p.HasVideo() || p.HasAudio()) && slices.ContainsFunc(c.Formats, func(f FormatSupport) bool {
-		return f.Transport.ContentType() == container &&
-			f.acceptsSourceSegments(container, p)
-	})
-}
-
-// AcceptsOriginal reports whether the device may be given the source file itself. A Native trial
-// leaves the tracks to the device's verdict, so only the container has to be one it names.
-func (c Capabilities) AcceptsOriginal(container string, p ProbeInfo, preserve bool) bool {
-	if preserve && c.NativePlaybackTrial {
-		return (p.HasVideo() || p.HasAudio()) && slices.ContainsFunc(c.Formats, func(f FormatSupport) bool {
-			return f.Transport.ContentType() == container
-		})
-	}
-	return c.CanPlaySourceIn(container, p)
+	return c.canPlay(container, p, p.SourceSegments)
 }
 
 func (c Capabilities) CanPlayIn(container string, p ProbeInfo) bool {
+	return c.canPlay(container, p, nil)
+}
+
+// One advertised format must cover the tracks and all encodings together.
+func (c Capabilities) canPlay(container string, p ProbeInfo, encodings SegmentEncodings) bool {
 	return slices.ContainsFunc(c.Formats, func(f FormatSupport) bool {
-		return f.Transport.ContentType() == container && f.accepts(p, c.Deinterlaces)
+		return f.Transport.ContentType() == container && f.accepts(p, c.Deinterlaces) && f.ExtraSegments.supports(encodings)
 	})
 }
 
