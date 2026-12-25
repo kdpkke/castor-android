@@ -33,6 +33,16 @@ enabled. A missing or disabled blocker, or filtering that never starts, fails th
 request before opening the source page. The page panel shows protection as active
 only after this check.
 
+Gecko stops any script that runs for 20 seconds, counted by the clock. uBlock holds
+page requests while it loads its filter lists, so on a phone too busy to finish in
+time it is stopped at that point, never releases them, and no page opens until it
+starts again. The engine therefore raises the limit to five minutes
+(`dom.max_script_run_time`) before it installs or enables a blocker. Gecko has one
+limit for the whole browser, so a page whose own script never ends is also stopped
+later. Running the extensions in a process of their own (`extensionsProcessEnabled`)
+avoids the limit too, but was not chosen: after that process was killed, AdGuard did
+not always filter again until the app restarted.
+
 AdGuard awaits `tabs.create` for its internal first-install page before enabling
 its default filters. A restricted `TabDelegate` serves only a trusted blocker's
 own `moz-extension:` pages in temporary, undisplayed sessions. It refuses external

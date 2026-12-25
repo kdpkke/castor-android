@@ -11,6 +11,7 @@ import okhttp3.mockwebserver.RecordedRequest
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
+import org.mozilla.geckoview.GeckoPreferenceController
 import org.mozilla.geckoview.WebExtensionController
 
 class BrowserAdBlockIntegrationTest {
@@ -82,6 +83,17 @@ class BrowserAdBlockIntegrationTest {
         assertTrue(id, extensions.containsKey(id))
         assertEquals(id, 0, extensions.getValue(id).metaData!!.disabledFlags)
       }
+    }
+
+  // A blocker stopped while it loads its lists holds every page request for good.
+  @Test
+  fun aBlockerThatNeedsLongToLoadItsFiltersIsNotStopped() =
+    runBlocking<Unit> {
+      val limit =
+        withContext(Dispatchers.Main) {
+          GeckoPreferenceController.getGeckoPref(BrowserEngine.SCRIPT_LIMIT).await()
+        }
+      assertEquals(BrowserEngine.SCRIPT_LIMIT_SECONDS, limit?.value)
     }
 
   @Test

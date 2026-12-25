@@ -95,7 +95,19 @@ internal class BrowserEngine private constructor(private val context: Context) {
           started.invokeOnCompletion { if (it != null && startup === started) startup = null }
         }
 
+  @androidx.annotation.OptIn(ExperimentalGeckoViewApi::class)
   private suspend fun start(): WebExtension {
+    // Gecko cuts any script that runs for 20 s. On a slow phone uBlock can need longer to compile
+    // its lists, and it holds every page request until they are loaded: cut halfway, it never lets
+    // them go and no page opens until the app restarts.
+    GeckoPreferenceController.setGeckoPref(
+        SCRIPT_LIMIT,
+        SCRIPT_LIMIT_SECONDS,
+        GeckoPreferenceController.PREF_BRANCH_DEFAULT,
+      )
+      // It succeeds without a value, which await() reports as a failure.
+      .map { true }
+      .await()
     val controller = runtime.webExtensionController
     val installed = controller.list().await().associateBy { it.id }
     for ((id, bundle) in blockers) {
@@ -207,6 +219,8 @@ internal class BrowserEngine private constructor(private val context: Context) {
 
   companion object {
     internal const val AD_PROBE_SCRIPT = "/ad/ad_common.js"
+    internal const val SCRIPT_LIMIT = "dom.max_script_run_time"
+    internal const val SCRIPT_LIMIT_SECONDS = 300
 
     val blockers =
       linkedMapOf(
