@@ -63,8 +63,8 @@ file/content URLs remain refused. A site's challenge can still reject an embedde
 browser; this compatibility setting does not guarantee challenge completion.
 
 Filter lists update through the extensions' normal mechanisms. Extension code
-updates with the app: change the pinned package, checksum and version in
-`BrowserEngine.blockers` together. The application does not modify or repackage
+updates with the app, which pins the package, checksum and version in
+`BrowserEngine.blockers`. The application does not modify or repackage
 either extension, does not ask AMO for updates and never installs an unpinned
 download. Change the version in `castor-browser/manifest.json` with any change to
 that extension: GeckoView reinstalls a built-in extension only when its version
@@ -129,6 +129,31 @@ Gecko's exact native revision `e4ce606692cd81e6898547e2edd7c552fefcbb04`.
 
 - uBlock XPI SHA-256: `5b74415860456370644bd80f16125e865b0e6c356bb5dfcfb84069967eaa5287`
 - AdGuard XPI SHA-256: `becd4d42749c57b5fbc22613ace4a93d0e47c2e646f8771a9e4f28c1c768cd89`
+
+## Updating the browser
+
+The **Browser updates** workflow looks for a newer GeckoView on Monday, uBlock
+Origin on Wednesday and AdGuard on Friday; **Actions → Browser updates → Run
+workflow** does it at once. `android/scripts/browser_update.py` asks Mozilla for
+the newest version, checks the package against its published checksum, name and
+version, and changes the pin, this page and `NOTICE.txt` together. A blocker waits
+until its source has a tag, which its license needs.
+
+Each update has its own branch and pull request and passes the whole Android
+validation. Main then advances to exactly the tested commit, unless main moved
+meanwhile: the next run tries again on the new one. If a test fails, the pull
+request stays open and main is unchanged. Close it to leave that version out. An
+extension that asks for more permissions, or moves to another manifest version, is
+always left to a person.
+
+No release is published: an update reaches phones with the next Castor release.
+GitHub stops scheduled workflows after 60 days without activity in the repository;
+the Actions page turns them on again. Dependabot is not used: it can raise
+GeckoView's version, but not the blockers, which no package registry it reads has.
+
+To make an update by hand, run
+`python3 android/scripts/browser_update.py files ublock-origin` (or `adguard`, or
+`geckoview`) in a clean checkout: it only edits the files.
 
 ## Verification and size
 

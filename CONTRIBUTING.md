@@ -29,4 +29,4 @@ The four root documents (`README.md`, `ARCHITECTURE.md`, `CONTRIBUTING.md` and `
 
 Android validation produces short-lived debug APK artifacts and corresponding native sources. Those APKs use an ephemeral CI signer. Maintainer-published APKs need the established local signer; core synchronization never uploads private keys or publishes installable updates automatically.
 
-Desktop CI/delivery workflows are retained from upstream for history but disabled in this repository. Active workflows are Android validation and Upstream releases.
+Desktop CI/delivery workflows are retained from upstream for history but disabled in this repository. Active workflows are Android validation, Upstream releases and [Browser updates](android/docs/ADBLOCK.md#updating-the-browser).

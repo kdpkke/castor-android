@@ -56,8 +56,8 @@ def pending_release(releases, current):
 
 def automatic(paths):
     # Workflow changes need human review before they can gain write permissions.
-    protected = (".github/", "android/scripts/upstream", "android/scripts/ci-device.sh",
-                 "android/scripts/check-device-results.py")
+    protected = (".github/", "android/scripts/upstream", "android/scripts/browser_update",
+                 "android/scripts/ci-device.sh", "android/scripts/check-device-results.py")
     return not any(p.startswith(protected) for p in paths)
 
 
@@ -164,25 +164,25 @@ def prepare(repo):
     output(ready=True, head=head, base=base, pr=opened["number"], automatic=can_merge)
 
 
-def complete(repo, head, base, number):
+def complete(repo, head, base, number, *, prefix="upstream-release/", allowed=automatic):
     if not re.fullmatch(r"[0-9a-f]{40}", head) or not re.fullmatch(r"[0-9a-f]{40}", base):
         raise ValueError("Expected full commit hashes")
     pull = api(f"repos/{repo}/pulls/{int(number)}")
     if (pull["state"] != "open" or pull["head"]["repo"]["full_name"] != repo
-            or not pull["head"]["ref"].startswith("upstream-release/")
+            or not pull["head"]["ref"].startswith(prefix)
             or pull["head"]["sha"] != head or pull["base"]["ref"] != "main"):
         raise RuntimeError("The tested update no longer matches its pull request")
     git("fetch", "origin", f"refs/heads/{pull['head']['ref']}")
     if git("rev-parse", "FETCH_HEAD") != head:
         raise RuntimeError("The release branch changed after validation")
-    if not automatic(git("diff", "--name-only", base, head).splitlines()):
-        raise RuntimeError("Workflow/automation changes require manual review")
+    if not allowed(git("diff", "--name-only", base, head).splitlines()):
+        raise RuntimeError("This update changes files that require manual review")
     current = git("ls-remote", "--heads", "origin", "refs/heads/main").split()[0]
     if current != base:
         raise RuntimeError("Main changed during validation; the next run must retest integration")
     # Fast-forward only: a concurrent change to main makes this push fail safely.
     git("push", "origin", f"{head}:refs/heads/main")
-    print(f"Integrated the validated release: https://github.com/{repo}/pull/{number}")
+    print(f"Integrated the validated update: https://github.com/{repo}/pull/{number}")
 
 
 def main():

@@ -36,6 +36,7 @@ class ReleaseSelectionTest(unittest.TestCase):
         self.assertTrue(upstream.automatic(["services/mediaserver/backend.go", "android/upstream.json"]))
         for path in (".github/workflows/new.yml", ".github/actions/setup/action.yml",
                      "android/scripts/upstream.py", "android/scripts/upstream_test.py",
+                     "android/scripts/browser_update.py", "android/scripts/browser_update_test.py",
                      "android/scripts/ci-device.sh", "android/scripts/check-device-results.py"):
             self.assertFalse(upstream.automatic([path]))
 
