@@ -14,6 +14,7 @@ import (
 
 	"github.com/stupside/castor/internal/telemetry"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/output/storage"
+	"github.com/stupside/castor/services/mediaserver/internal/media"
 )
 
 // disconnected records a client that stopped being written to: it left, or the cast ended.
@@ -37,7 +38,7 @@ func (s *Stream) handleStream(w http.ResponseWriter, r *http.Request) {
 		slog.DebugContext(ctx, "stream request header names", "from", r.RemoteAddr, "method", r.Method, "headers", names)
 	}
 
-	s.writeHeaders(w)
+	s.writeHeaders(w, r)
 	if r.Method == http.MethodHead {
 		slog.InfoContext(ctx, "stream HEAD", "from", r.RemoteAddr, "user_agent", r.UserAgent())
 		w.WriteHeader(http.StatusOK)
@@ -81,8 +82,17 @@ func (s *Stream) handleStream(w http.ResponseWriter, r *http.Request) {
 	reachedEOF = s.send(ctx, w, r, sv, tail, gen, began)
 }
 
-func (s *Stream) writeHeaders(w http.ResponseWriter) {
+func (s *Stream) writeHeaders(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", s.o.Format.ContentType)
+	// Samsung renderers request the published SubRip URL on the video resource.
+	if r.Header.Get("getCaptionInfo.sec") == "1" {
+		for _, caption := range s.o.Sidecars {
+			if caption.Format == media.CaptionSRT && caption.URL != nil {
+				w.Header().Set("CaptionInfo.sec", caption.URL.String())
+				break
+			}
+		}
+	}
 	for k, v := range s.o.Headers {
 		w.Header().Set(k, v)
 	}
@@ -132,7 +142,15 @@ func (s *Stream) respond(w http.ResponseWriter, sv served) error {
 }
 
 // send credits the audience only while gen is the current run.
-func (s *Stream) send(ctx context.Context, w http.ResponseWriter, r *http.Request, sv served, tail io.Reader, gen int, began time.Time) (reachedEOF bool) {
+func (s *Stream) send(
+	ctx context.Context,
+	w http.ResponseWriter,
+	r *http.Request,
+	sv served,
+	tail io.Reader,
+	gen int,
+	began time.Time,
+) (reachedEOF bool) {
 	// remaining is how many bytes this response still owes, and -1 when it owes the rest of the stream.
 	remaining := int64(-1)
 	if sv.end >= 0 {

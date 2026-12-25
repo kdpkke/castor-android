@@ -22,7 +22,7 @@ func TestADolbyVisionEntryIsNamedByItsProfileAndLevel(t *testing.T) {
 
 func TestOnlyAPlayerThatAsksMarksDolbyVisionDvh1(t *testing.T) {
 	for _, dvh1 := range []bool{false, true} {
-		plan, ok := Adapter{}.Select(media.FormatSupport{Transport: media.TransportHLS, DolbyVisionEntry: dvh1}, nil, 0)
+		plan, ok := Adapter{}.Select(media.FormatSupport{Transport: media.TransportHLS, DolbyVisionEntry: dvh1}, nil)
 		if !ok {
 			t.Fatal("HLS was not selected")
 		}

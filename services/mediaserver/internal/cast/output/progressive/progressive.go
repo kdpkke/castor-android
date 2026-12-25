@@ -7,7 +7,6 @@ import (
 	"github.com/stupside/castor/services/mediaserver/internal/cast/output"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/output/storage"
 	"github.com/stupside/castor/services/mediaserver/internal/media"
-	"time"
 )
 
 type Adapter struct {
@@ -15,7 +14,7 @@ type Adapter struct {
 	Matroska bool
 }
 
-func (a Adapter) Select(f media.FormatSupport, c *output.Captions, _ time.Duration) (output.Plan, bool) {
+func (a Adapter) Select(f media.FormatSupport, c *output.Captions) (output.Plan, bool) {
 	if c != nil || f.Transport == media.TransportMKV && !a.Matroska {
 		return nil, false
 	}
@@ -29,18 +28,19 @@ func (a Adapter) Select(f media.FormatSupport, c *output.Captions, _ time.Durati
 
 type streamPlan struct{ format container.Format }
 
-func (p streamPlan) Format() container.Format        { return p.format }
+func (p streamPlan) Format() container.Format { return p.format }
+
 func (p streamPlan) EncoderFormat() container.Format { return p.format }
+
 func (p streamPlan) Pace(burn bool) fetch.Pace {
 	if burn {
 		return fetch.Pace{Realtime: 1.15, Burst: fetch.EncodeBurst}
 	}
 	return fetch.Pace{}
 }
-func (p streamPlan) Splices() bool {
-	return p.format.Framing == media.FramingInBand
-}
+
 func (streamPlan) Reserve(string) (func() error, error) { return nil, nil }
+
 func (p streamPlan) Prepare(o output.Opening, dir string) (output.Prepared, error) {
 	o.Format = p.format
 	srv, err := NewStream(o, dir)
@@ -49,6 +49,7 @@ func (p streamPlan) Prepare(o output.Opening, dir string) (output.Prepared, erro
 	}
 	return output.Prepared{Output: srv, Write: srv.Write}, nil
 }
+
 func (p streamPlan) ServeSpool(o output.Opening, sp *storage.Spool) output.Output {
 	o.Format = p.format
 	return ServeSpool(o, sp)

@@ -118,7 +118,7 @@ func TestALiveCastIsOfferedSegmentedBeforeWhatTheDeviceListsFirst(t *testing.T) 
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			// The device lists MP4 first.
-			offered := testOutputs().Selections(chromecastLike(media.MP4, media.HLS), nil, 0, tt.live)
+			offered := testOutputs().Selections(chromecastLike(media.MP4, media.HLS), nil, tt.live)
 			if len(offered) != 2 || offered[0].Plan.Format().ContentType != tt.want {
 				t.Fatalf("offered %d deliveries, the first %v, want 2 and %s first", len(offered), offered[0].Plan.Format().ContentType, tt.want)
 			}

@@ -12,9 +12,12 @@ import (
 
 func TestRollingOutputsNeverOutrunReceiverPlayback(t *testing.T) {
 	for _, captions := range []*output.Captions{nil, {Cues: &subtitle.Cues{}}} {
-		plan, ok := (Adapter{}).Select(media.FormatSupport{Transport: media.TransportHLSWebVTT}, captions, 0)
+		plan, ok := (Adapter{}).Select(media.FormatSupport{Transport: media.TransportHLSWebVTT}, captions)
 		if !ok {
 			t.Fatal("supported envelope refused")
+		}
+		if plan.Format().Cuts != nil {
+			t.Fatal("rolling output offered to join encoder streams")
 		}
 		for _, burn := range []bool{false, true} {
 			pace := plan.Pace(burn)
@@ -26,7 +29,7 @@ func TestRollingOutputsNeverOutrunReceiverPlayback(t *testing.T) {
 }
 
 func TestFiniteHLSKeepsEarlierSegmentsAvailableForSeeking(t *testing.T) {
-	plan, ok := (Adapter{}).Select(media.FormatSupport{Transport: media.TransportHLS}, nil, 2*time.Hour)
+	plan, ok := (Adapter{}).Finite(2*time.Hour).Select(media.FormatSupport{Transport: media.TransportHLS}, nil)
 	if !ok {
 		t.Fatal("finite HLS refused")
 	}

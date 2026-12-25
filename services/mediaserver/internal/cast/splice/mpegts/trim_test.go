@@ -67,7 +67,7 @@ func TestACursorCarryingOnFromAnotherSkipsTheSoundFramesBeforeWhereItsSoundReach
 	}
 }
 
-func TestEncoderOutputDropsOverlappingAudioAfterReadingItsOwnTables(t *testing.T) {
+func TestTrimmedEncoderAudioStartsAfterThePrecedingEncoders(t *testing.T) {
 	last := 500 * time.Millisecond
 	tables := append(pat(), pmt()...)
 	picture := frame(last, true)

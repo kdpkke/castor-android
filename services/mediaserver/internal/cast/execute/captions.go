@@ -148,6 +148,6 @@ func (s *preparation) nativeOutput(f feed) (output.Selection, bool) {
 	if generated == nil {
 		return output.Selection{}, false
 	}
-	selected, err := s.Outputs.Select(s.playbackCapabilities(), generated, 0, f.live())
+	selected, err := s.Outputs.Select(s.playbackCapabilities(), generated, f.live())
 	return selected, err == nil
 }

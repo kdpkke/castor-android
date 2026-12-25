@@ -44,13 +44,13 @@ func (s *preparation) encode(f feed, burn burnRenderer) (encodePlan, error) {
 	if s.PreserveSource && caps.NativePlaybackTrial && !f.live() {
 		runtime = s.attempt.Runtime()
 	}
-	selections := s.Outputs.Selections(caps, captions, runtime, f.live())
+	selections := s.Outputs.Finite(runtime).Selections(caps, captions, f.live() || runtime > 0)
 	if len(s.remuxSubtitles) > 0 && f.buffered == nil {
 		mkv := caps
 		mkv.Formats = slices.DeleteFunc(slices.Clone(caps.Formats), func(format media.FormatSupport) bool {
 			return format.Transport != media.TransportMKV
 		})
-		preferred := output.Factory{progressive.Adapter{Matroska: true}}.Selections(mkv, nil, runtime, f.live())
+		preferred := output.Factory{progressive.Adapter{Matroska: true}}.Selections(mkv, nil, f.live() || runtime > 0)
 		selections = append(preferred, selections...)
 	}
 	if len(selections) == 0 {

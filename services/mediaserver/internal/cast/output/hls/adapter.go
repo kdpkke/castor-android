@@ -14,15 +14,21 @@ import (
 	"github.com/stupside/castor/services/mediaserver/internal/media"
 )
 
-type Adapter struct{}
+type Adapter struct {
+	// runtime is how long a program with an end lasts, whose fragments are all kept; zero rolls the playlist.
+	runtime time.Duration
+}
 
-func (Adapter) Select(f media.FormatSupport, c *output.Captions, runtime time.Duration) (output.Plan, bool) {
+// Finite is the adapter whose playlist keeps every fragment of a program that lasts runtime (Android extension).
+func (Adapter) Finite(runtime time.Duration) output.Adapter { return Adapter{runtime: runtime} }
+
+func (a Adapter) Select(f media.FormatSupport, c *output.Captions) (output.Plan, bool) {
 	switch f.Transport {
 	case media.TransportHLS, media.TransportHLSWebVTT:
 		if c != nil && (f.Transport != media.TransportHLSWebVTT || c.Cues == nil || c.VideoOffset < 0 || c.VideoOffset >= CaptionSegmentDuration) {
 			return nil, false
 		}
-		return hlsPlan{captions: c, runtime: runtime, dolbyVisionEntry: f.DolbyVisionEntry}, true
+		return hlsPlan{captions: c, runtime: a.runtime, dolbyVisionEntry: f.DolbyVisionEntry}, true
 	}
 	return nil, false
 }
@@ -87,8 +93,6 @@ func (p hlsPlan) EncoderFormat() container.Format {
 	f.Tuning.Args = []string{"-frag_duration", micros, "-min_frag_duration", micros}
 	return f
 }
-
-func (hlsPlan) Splices() bool { return false }
 
 func (p hlsPlan) Pace(burn bool) fetch.Pace {
 	if p.retained() && !burn {

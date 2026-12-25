@@ -55,8 +55,6 @@ type Plan interface {
 	Format() container.Format
 	EncoderFormat() container.Format
 	Pace(burning bool) fetch.Pace
-	// Splices is whether encoders can take over one after another in what it serves.
-	Splices() bool
 	Reserve(dir string) (func() error, error)
 	Prepare(Opening, string) (Prepared, error)
 }
@@ -85,7 +83,7 @@ type Seekable interface {
 // Adapter accepts complete transport envelopes. An unsupported caption request
 // is declined rather than silently discarded.
 type Adapter interface {
-	Select(media.FormatSupport, *Captions, time.Duration) (Plan, bool)
+	Select(media.FormatSupport, *Captions) (Plan, bool)
 }
 
 type Factory []Adapter
@@ -96,8 +94,8 @@ type Selection struct {
 	Capabilities media.Capabilities
 }
 
-func (f Factory) Select(caps media.Capabilities, captions *Captions, runtime time.Duration, live bool) (Selection, error) {
-	selections := f.Selections(caps, captions, runtime, live)
+func (f Factory) Select(caps media.Capabilities, captions *Captions, live bool) (Selection, error) {
+	selections := f.Selections(caps, captions, live)
 	if len(selections) > 0 {
 		return selections[0], nil
 	}
@@ -108,7 +106,7 @@ func (f Factory) Select(caps media.Capabilities, captions *Captions, runtime tim
 // a playlist lists only complete fragments, where a growing stream leaves a device waiting at its edge.
 // The codec planner can then try the next delivery when the host cannot encode
 // for the first one. Each selection retains only tuples for its transport.
-func (f Factory) Selections(caps media.Capabilities, captions *Captions, runtime time.Duration, live bool) []Selection {
+func (f Factory) Selections(caps media.Capabilities, captions *Captions, live bool) []Selection {
 	var selections []Selection
 	seen := make(map[media.Transport]bool)
 	for _, envelope := range caps.Formats {
@@ -116,7 +114,7 @@ func (f Factory) Selections(caps media.Capabilities, captions *Captions, runtime
 			continue
 		}
 		for _, adapter := range f {
-			plan, ok := adapter.Select(envelope, captions, runtime)
+			plan, ok := adapter.Select(envelope, captions)
 			if !ok {
 				continue
 			}
@@ -127,7 +125,7 @@ func (f Factory) Selections(caps media.Capabilities, captions *Captions, runtime
 			break
 		}
 	}
-	if live || runtime > 0 {
+	if live {
 		segmentedFirst := func(s Selection) int {
 			if s.Plan.Format().Delivery == container.DeliverSegmented {
 				return 0
@@ -149,14 +147,18 @@ type Artifact struct {
 	// Landed is the artifact's size once a device can start on it, zero until then.
 	Landed func() (int64, error)
 
+	// Published is how far into the media a device can fetch, nil where it can fetch all that is made.
+	Published func() time.Duration
+
 	Grace time.Duration
 }
 
 // Opening is everything a delivery mechanism is opened with.
 type Opening struct {
-	Live    bool
-	Format  container.Format
-	Headers map[string]string
+	Live     bool
+	Format   container.Format
+	Headers  map[string]string
+	Sidecars []media.Caption
 
 	// IdleGrace is how long an idle device is waited for before the delivery counts as done.
 	IdleGrace time.Duration
