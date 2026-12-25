@@ -1,5 +1,5 @@
 [versions]
-geckoview = "161.0.20261118180411"
+geckoview = "162.0.20261218144139"
 androidGradlePlugin = "9.5.2"
 androidxCore = "1.19.1"
 androidxLifecycle = "2.11.1"

@@ -115,9 +115,9 @@ the cost of some rendering performance while the page is visible.
 
 | Component | Version | Source / license |
 | --- | --- | --- |
-| GeckoView | 161.0.20261118180411 | [Mozilla Maven](https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview/161.0.20261118180411/) · [Firefox source](https://firefox-source-docs.mozilla.org/contributing/contribution_quickref.html) · MPL 2.0 |
-| uBlock Origin | 1.75.0 | [Signed AMO package](https://addons.mozilla.org/firefox/downloads/file/5034826/ublock_origin-1.75.0.xpi) · [corresponding source](https://github.com/gorhill/uBlock/tree/1.75.0) · GPL 3.0 |
-| AdGuard AdBlocker | 5.5.3.5 | [Signed AMO package](https://addons.mozilla.org/firefox/downloads/file/5116233/adguard_adblocker-5.5.3.5.xpi) · [corresponding source](https://github.com/AdguardTeam/AdguardBrowserExtension/tree/v5.5.3.5) · GPL 3.0 (repository LICENSE; AMO lists LGPL-3.0-only) |
+| GeckoView | 162.0.20261218144139 | [Mozilla Maven](https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview/162.0.20261218144139/) · [Firefox source](https://firefox-source-docs.mozilla.org/contributing/contribution_quickref.html) · MPL 2.0 |
+| uBlock Origin | 1.78.2 | [Signed AMO package](https://addons.mozilla.org/firefox/downloads/file/5456990/ublock_origin-1.78.2.xpi) · [corresponding source](https://github.com/gorhill/uBlock/tree/1.78.2) · GPL 3.0 |
+| AdGuard AdBlocker | 5.6.4.15 | [Signed AMO package](https://addons.mozilla.org/firefox/downloads/file/5454476/adguard_adblocker-5.6.4.15.xpi) · [corresponding source](https://github.com/AdguardTeam/AdguardBrowserExtension/tree/v5.6.4) · GPL 3.0 (repository LICENSE; AMO lists LGPL-3.0-only) |
 
 The XPI packages, their original notices and additional full license texts are
 in `app/src/main/assets/extensions/`. The AdGuard XPI carries no license file of its
@@ -125,10 +125,10 @@ own. Both pinned hashes match the AMO file metadata for these versions. Source s
 redistribution as required by those licenses; the engine and extensions are
 separate components and Castor's own source remains MIT licensed.
 `extensions/NOTICE.txt` links the corresponding source archives, including
-Gecko's exact native revision `e4ce606692cd81e6898547e2edd7c552fefcbb04`.
+Gecko's exact native revision `240969af5975604545e2a230c17bcb3868808f45`.
 
-- uBlock XPI SHA-256: `5b74415860456370644bd80f16125e865b0e6c356bb5dfcfb84069967eaa5287`
-- AdGuard XPI SHA-256: `becd4d42749c57b5fbc22613ace4a93d0e47c2e646f8771a9e4f28c1c768cd89`
+- uBlock XPI SHA-256: `8e2ab7a53250b3543318fe5bf98c5017333296b5d24d6070add67142818d10fe`
+- AdGuard XPI SHA-256: `eb983b76f34a9947cbb34db41cf2f41e98f2cd7b7ee0cff7e6f8da8a67b4354a`
 
 ## Updating the browser
 

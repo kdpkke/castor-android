@@ -238,14 +238,14 @@ internal class BrowserEngine private constructor(private val context: Context) {
         "uBlock0@raymondhill.net" to
           Bundle(
             "ublock-origin.xpi",
-            "5b74415860456370644bd80f16125e865b0e6c356bb5dfcfb84069967eaa5287",
-            "1.75.0",
+            "8e2ab7a53250b3543318fe5bf98c5017333296b5d24d6070add67142818d10fe",
+            "1.78.2",
           ),
         "adguardadblocker@adguard.com" to
           Bundle(
             "adguard.xpi",
-            "becd4d42749c57b5fbc22613ace4a93d0e47c2e646f8771a9e4f28c1c768cd89",
-            "5.5.3.5",
+            "eb983b76f34a9947cbb34db41cf2f41e98f2cd7b7ee0cff7e6f8da8a67b4354a",
+            "5.6.4.15",
           ),
       )
     // Holds only the application context, which lives as long as the process.
