@@ -88,6 +88,14 @@ internal class BrowserPageSession(
   @Volatile private var loadFailure: String? = null
   private var loadingUrl: String? = null
   private var mainPort: WebExtension.Port? = null
+    set(value) {
+      if (value !== field) connectedAt = if (value == null) 0L else android.os.SystemClock.elapsedRealtime()
+      field = value
+    }
+
+  // When the open document answered and when it had loaded with its frames, 0 until then. Written on the main thread.
+  @Volatile private var connectedAt = 0L
+  @Volatile private var loadedAt = 0L
   // The extension's id for this session's tab, learned from its content script; -1 until then.
   private var tabId = -1
   private var evaluationId = 0
@@ -153,6 +161,7 @@ internal class BrowserPageSession(
       object : GeckoSession.ProgressDelegate {
         override fun onPageStart(session: GeckoSession, url: String) {
           loadingUrl = url
+          loadedAt = 0L
           if (isHttp(url)) {
             // The new document's content script can connect before this callback arrives; only a
             // port from another document is stale.
@@ -167,6 +176,7 @@ internal class BrowserPageSession(
         }
 
         override fun onPageStop(session: GeckoSession, success: Boolean) {
+          loadedAt = android.os.SystemClock.elapsedRealtime()
           if (loadingUrl == page.value?.url) page.value = page.value?.copy(loading = false)
         }
       }
@@ -517,6 +527,7 @@ internal class BrowserPageSession(
             requestErrors.clear()
             // Any connected port belongs to the document this navigation replaces.
             mainPort = null
+            loadedAt = 0L
             finishEvaluations()
           }
           sourcePage = address
@@ -532,8 +543,7 @@ internal class BrowserPageSession(
         var firstSeen = 0L
         val started = android.os.SystemClock.elapsedRealtime()
         // A page whose player waits for a tap gets one after a while without a stream, and again later.
-        var starts = 0
-        var nextStart = started + PLAY_AFTER
+        val starts = PlayerStarts(started)
         while (android.os.SystemClock.elapsedRealtime() - started < 30_000) {
           delay(500)
           if (loadFailure != null) break
@@ -541,10 +551,8 @@ internal class BrowserPageSession(
           if (candidates.isNotEmpty()) {
             if (firstSeen == 0L) firstSeen = now
             if (now - firstSeen >= 3000) break
-          } else if (starts < PLAY_ATTEMPTS && now >= nextStart) {
-            starts++
-            nextStart = now + PLAY_EVERY
-            if (!startPlayer(starts)) starts = PLAY_ATTEMPTS
+          } else if (starts.due(now, connectedAt, loadedAt)) {
+            if (!startPlayer(starts.next(now))) starts.stop()
           }
         }
         // Error documents can themselves fetch media. Only a successfully loaded source can
@@ -667,10 +675,6 @@ internal class BrowserPageSession(
       .getOrDefault(false)
 
     internal const val HLS = "application/x-mpegURL"
-    // A page's own player has this long to start before Castor starts it, then gets a few more attempts.
-    private const val PLAY_AFTER = 4_000L
-    private const val PLAY_EVERY = 6_000L
-    private const val PLAY_ATTEMPTS = 3
     // How long after an automatic tap the page may not take the tab elsewhere.
     private const val AUTOMATIC_GUARD = 2_000L
     private val hlsTypes =
