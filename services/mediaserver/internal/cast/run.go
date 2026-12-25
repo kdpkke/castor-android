@@ -41,8 +41,8 @@ func (c *cast) play(d *lend.Device) error {
 	return c.caster.Play(c.ctx, d, c.publisher, ready, c.start, c, c.seeks)
 }
 
-// seek moves the cast to at in its media, refused while no attempt plays it. An original file the
-// device fetches is sought by the device; any other stream is prepared again from at.
+// seek moves the cast to at in its media, refused while no attempt plays it. An original file the device fetches is
+// sought by the device, as is a stream castor makes for one that asks for it by time; any other is prepared again from at.
 func (c *cast) seek(ctx context.Context, at time.Duration) error {
 	if c.ctx.Err() != nil {
 		return errEnded
@@ -86,9 +86,14 @@ func (c *cast) moving(at time.Duration) {
 // move has recovery prepare the cast again from at, and, held, start it only once a move that is not held comes.
 func (c *cast) move(ctx context.Context, at time.Duration, held bool) error {
 	accepted := make(chan error, 1)
+	leaving := func() { c.device.Load().Leave(ctx, at) }
+	if held {
+		// The pause that parks the cast stops the device itself (park.go).
+		leaving = func() { c.device.Load().Reload(at) }
+	}
 	select {
 	// Recovery leaves the device before it starts the next attempt, so that attempt's Play always comes after.
-	case c.seeks <- recovery.Seek{At: at, Hold: held, Accepted: accepted, Leaving: func() { c.device.Load().Reload(at) }}:
+	case c.seeks <- recovery.Seek{At: at, Hold: held, Accepted: accepted, Leaving: leaving}:
 	default:
 		if c.ctx.Err() != nil {
 			return errEnded

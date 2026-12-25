@@ -37,6 +37,8 @@ type delivery struct {
 	rate switchable
 	// sought hears each time the device asked for the stream from elsewhere, nil for a stream served from its start only.
 	sought <-chan struct{}
+	// asked is the playback.Request's Asked, nil for a device castor does not have seek the stream itself.
+	asked <-chan struct{}
 	// moves makes the delivery again from elsewhere in the read's buffer, nil for a delivery that cannot be (Android
 	// extension, move.go).
 	moves *movable
@@ -236,16 +238,19 @@ func (s *preparation) relay(sink output.Output, reader *pull, dir string, stages
 
 // publishAdjustable wires seeks before the first request can reach the stream.
 func (s *preparation) publishAdjustable(sink output.Output, a *adjustable) (delivery, error) {
-	var sought <-chan struct{}
+	var sought, asked <-chan struct{}
 	if runtime := s.attempt.Timeline().Length(); runtime != 0 && a.reader.timeline {
 		a.stream.SeekWith(runtime, a.Seek)
 		sought = a.sought
+		if a.spec.timeSought {
+			asked = a.asked
+		}
 	}
 	pub, err := s.publish(sink)
 	if err != nil {
 		return delivery{}, err
 	}
-	return delivery{sink: sink, output: a, pub: pub, rate: a, sought: sought}, nil
+	return delivery{sink: sink, output: a, pub: pub, rate: a, sought: sought, asked: asked}, nil
 }
 
 func (d delivery) URL() *url.URL { return d.pub.URL(d.sink.Path()) }
@@ -313,6 +318,8 @@ func (s *preparation) stageSpec(opts encodePlan, dir, work string, reader *pull)
 		pool:    s.Encoders,
 		ladder:  rungs,
 		warm:    &production.Warmup{},
+
+		timeSought: len(opts.delivery.Capabilities.TimeSought(opts.Format.ContentType)) > 0,
 	}
 }
 

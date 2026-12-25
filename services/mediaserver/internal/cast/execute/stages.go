@@ -72,6 +72,8 @@ type stageSpec struct {
 	// soft plans what plan would in software, for a hardware encoder that fails, nil where nothing carries one on
 	// (Android extension, carryon.go).
 	soft func(src *pull, ceiling media.Bitrate) (encoding.EncodeOptions, error)
+	// timeSought is a device told in the response that it may ask for the stream from a position in time.
+	timeSought bool
 }
 
 // stages is a chain of encoders over one buffer, each cut in where the last stopped, served as one stream no more than lead ahead of the device.

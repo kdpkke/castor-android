@@ -74,7 +74,8 @@ func TestAPauseTheDeviceCannotMakeStopsItWhereItPlaysAndResumesFromThere(t *test
 		}
 		ctx := t.Context()
 
-		_ = d.Play(ctx, playback.Request{URL: &url.URL{Scheme: "http", Host: "castor"}, Stream: playback.Progressive(media.MPEGTS, playback.Finite(time.Hour), false)})
+		// Asked is a device castor stops before a move takes its stream away: a pause stops it once all the same.
+		_ = d.Play(ctx, playback.Request{URL: &url.URL{Scheme: "http", Host: "castor"}, Stream: playback.Progressive(media.MPEGTS, playback.Finite(time.Hour), false), Asked: make(chan struct{})})
 		d.Position(ctx)
 		time.Sleep(2 * time.Second)
 		if err := c.hold(ctx, true); err != nil {

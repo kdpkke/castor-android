@@ -13,6 +13,30 @@ import (
 // timeSeekHeader is how a DLNA renderer asks for a stream from a position in time.
 const timeSeekHeader = "TimeSeekRange.dlna.org"
 
+// seekableHeader is how a response says which positions a renderer may ask for.
+const seekableHeader = "X-AvailableSeekRange"
+
+// stateRange tells a device told of seeks in time that it may ask for any position, and from which one a response that
+// makes no seek is served. A Samsung UE50RU7170 asks for npt=0- in a HEAD before it plays: left without an answer, it
+// takes its remote's seek for one the stream does not have, and opens the stream again with no position asked for.
+func (s *Stream) stateRange(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set(seekableHeader, "1 npt="+nptSeconds(0)+"-"+nptSeconds(s.runtime))
+	from := s.Began()
+	if asked := r.Header.Get(timeSeekHeader); asked != "" {
+		at, ok := nptStart(asked)
+		if r.Method != http.MethodHead || !ok || at >= s.runtime {
+			return
+		}
+		from = at
+	}
+	w.Header().Set(timeSeekHeader, s.rangeFrom(from))
+}
+
+// rangeFrom is the TimeSeekRange of a response served from at to the end of the stream.
+func (s *Stream) rangeFrom(at time.Duration) string {
+	return "npt=" + nptSeconds(at) + "-" + nptSeconds(s.runtime) + "/" + nptSeconds(s.runtime)
+}
+
 // seekTo has the stream begin again at the position asked, for this request and every one after it.
 func (s *Stream) seekTo(ctx context.Context, w http.ResponseWriter, r *http.Request, asked string) (served, bool) {
 	at, ok := nptStart(asked)
@@ -31,7 +55,7 @@ func (s *Stream) seekTo(ctx context.Context, w http.ResponseWriter, r *http.Requ
 		return served{}, false
 	}
 	// The stream begins at the keyframe the source has there, which the answer states.
-	w.Header().Set(timeSeekHeader, "npt="+nptSeconds(s.Began())+"-"+nptSeconds(s.runtime)+"/"+nptSeconds(s.runtime))
+	w.Header().Set(timeSeekHeader, s.rangeFrom(s.Began()))
 	return served{code: http.StatusOK, start: 0, end: -1, total: -1}, true
 }
 

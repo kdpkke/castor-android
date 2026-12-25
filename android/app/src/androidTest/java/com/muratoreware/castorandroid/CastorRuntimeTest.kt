@@ -154,6 +154,15 @@ class CastorRuntimeTest {
   @Test
   fun aConvertedStreamIsServedSoThatASamsungPausesIt() = castFixture(false, samsung = true)
 
+  // It also asks, before it plays, whether the stream can be asked for from a position. Told so, it makes the viewer's
+  // seek itself, on the stream it has: castor cutting that stream had the TV show an error of the network.
+  @Test
+  fun aConvertedStreamIsSoughtByTheSamsungItself() = castFixture(false, samsung = true, seeks = true)
+
+  @Test
+  fun aSamsungThatRefusesTheSeekIsStoppedBeforeItIsHandedTheStreamFromThere() =
+    castFixture(false, samsung = true, seeks = false)
+
   @Test
   fun aReceiverThatWillNotPauseWhatItPlaysIsStoppedAndResumedFromThere() =
     castFixture(false, pauseless = true, samsung = true)
@@ -178,6 +187,8 @@ class CastorRuntimeTest {
     pauseless: Boolean = false,
     speaker: Boolean = false,
     samsung: Boolean = false,
+    // Whether the receiver makes the viewer's seek itself; null for a cast that is not sought.
+    seeks: Boolean? = null,
   ) = runBlocking {
     grantPermissions()
     ActivityScenario.launch(MainActivity::class.java).use { activity ->
@@ -283,18 +294,88 @@ class CastorRuntimeTest {
         val loads = java.util.concurrent.atomic.AtomicInteger()
         val pauses = java.util.concurrent.atomic.AtomicInteger()
         val stops = java.util.concurrent.atomic.AtomicInteger()
+        // How many streams the receiver had been handed when it was last stopped.
+        val stoppedAt = java.util.concurrent.atomic.AtomicInteger()
         val originReads = java.util.concurrent.atomic.AtomicInteger()
         val exhausted = java.util.concurrent.atomic.AtomicBoolean()
         val paused = java.util.concurrent.atomic.AtomicBoolean()
         // What the stream's response says of it, by which a Samsung decides whether it pauses.
         val features = java.util.concurrent.atomic.AtomicReference("")
         val seekable = if (quality == "native") "DLNA.ORG_OP=01" else "DLNA.ORG_OP=10"
+        // What the receiver was told before it played of the positions it may ask for, and what it asked for since.
+        val offered = java.util.concurrent.atomic.AtomicReference("")
+        val answered = java.util.concurrent.atomic.AtomicReference("")
+        val sought = java.util.concurrent.CopyOnWriteArrayList<String>()
+        // The fetch whose bytes the receiver plays: one it left for another position ends unheard.
+        val fetch = java.util.concurrent.atomic.AtomicInteger()
         fun playedOut() =
           exhausted.get() &&
             (renewing ||
               android.os.SystemClock.elapsedRealtime() - playing.get() >= duration * 1000L)
         server.dispatcher =
           object : Dispatcher() {
+            private fun fetch(npt: String?) {
+              val own = fetch.incrementAndGet()
+              fetches.launch {
+                if (seeks != null && npt == null) {
+                  val question = URL(uri).openConnection() as HttpURLConnection
+                  question.requestMethod = "HEAD"
+                  question.setRequestProperty("TimeSeekRange.dlna.org", "npt=0-")
+                  offered.set(question.getHeaderField("TimeSeekRange.dlna.org").orEmpty())
+                  question.disconnect()
+                }
+                if (npt != null) sought.add(npt)
+                val response = URL(uri).openConnection() as HttpURLConnection
+                response.connectTimeout = 15_000
+                response.readTimeout = 30_000
+                if (npt != null) response.setRequestProperty("TimeSeekRange.dlna.org", npt)
+                if (samsung) response.setRequestProperty("getcontentFeatures.dlna.org", "1")
+                try {
+                  response.inputStream.use { input ->
+                    if (npt != null) answered.set(response.getHeaderField("TimeSeekRange.dlna.org").orEmpty())
+                    features.set(response.getHeaderField("contentFeatures.dlna.org").orEmpty())
+                    val buffer = ByteArray(4096)
+                    while (own == fetch.get()) {
+                      val count = input.read(buffer)
+                      if (count < 0) {
+                        if (own == fetch.get()) exhausted.set(true)
+                        break
+                      }
+                      receivedBytes.addAndGet(count.toLong())
+                      if (nativeQuality)
+                        synchronized(nativeMedia) {
+                          if (nativeMedia.size() < 2 * 1024 * 1024)
+                            nativeMedia.write(buffer, 0, count)
+                        }
+                      if (confirmed.count == 0L) continued.countDown()
+                      received.countDown()
+                      if (pixels && !stalledLive && confirmed.count > 0L) {
+                        check(confirmed.await(20, TimeUnit.SECONDS)) {
+                          "Playback was not confirmed after the missing Play acknowledgement"
+                        }
+                      }
+                      delay(20)
+                    }
+                  }
+                } catch (error: java.io.IOException) {
+                  // Restart deliberately closes the old chunked response before the new
+                  // LOAD. A real receiver reconnects; the synthetic reader must not crash
+                  // instrumentation while the replacement is being verified below.
+                  if (
+                    !restart &&
+                      !stalledLive &&
+                      !pauseless &&
+                      !speaker &&
+                      seeks == null &&
+                      currentCoroutineContext().isActive
+                  )
+                    throw error
+                } finally {
+                  response.disconnect()
+                }
+              }
+            }
+
             override fun dispatch(request: RecordedRequest): MockResponse {
               if (playerPrepared) {
                 when (request.requestUrl!!.encodedPath) {
@@ -434,53 +515,7 @@ class CastorRuntimeTest {
                     if (paused.getAndSet(false)) return xml("""<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:PlayResponse xmlns:u="$type"/></s:Body></s:Envelope>""")
                     if (stalledLive) confirmed.countDown()
                     playing.set(android.os.SystemClock.elapsedRealtime())
-                    fetches.launch {
-                      val response = URL(uri).openConnection() as HttpURLConnection
-                      response.connectTimeout = 15_000
-                      response.readTimeout = 30_000
-                      if (samsung) response.setRequestProperty("getcontentFeatures.dlna.org", "1")
-                      try {
-                        response.inputStream.use { input ->
-                          features.set(response.getHeaderField("contentFeatures.dlna.org").orEmpty())
-                          val buffer = ByteArray(4096)
-                          while (true) {
-                            val count = input.read(buffer)
-                            if (count < 0) {
-                              exhausted.set(true)
-                              break
-                            }
-                            receivedBytes.addAndGet(count.toLong())
-                            if (nativeQuality)
-                              synchronized(nativeMedia) {
-                                if (nativeMedia.size() < 2 * 1024 * 1024)
-                                  nativeMedia.write(buffer, 0, count)
-                              }
-                            if (confirmed.count == 0L) continued.countDown()
-                            received.countDown()
-                            if (pixels && !stalledLive && confirmed.count > 0L) {
-                              check(confirmed.await(20, TimeUnit.SECONDS)) {
-                                "Playback was not confirmed after the missing Play acknowledgement"
-                              }
-                            }
-                            delay(20)
-                          }
-                        }
-                      } catch (error: java.io.IOException) {
-                        // Restart deliberately closes the old chunked response before the new
-                        // LOAD. A real receiver reconnects; the synthetic reader must not crash
-                        // instrumentation while the replacement is being verified below.
-                        if (
-                          !restart &&
-                            !stalledLive &&
-                            !pauseless &&
-                            !speaker &&
-                            currentCoroutineContext().isActive
-                        )
-                          throw error
-                      } finally {
-                        response.disconnect()
-                      }
-                    }
+                    fetch(null)
                     ""
                   }
                   "GetTransportInfo" ->
@@ -500,6 +535,21 @@ class CastorRuntimeTest {
                   }
                   "Stop" -> {
                     stops.incrementAndGet()
+                    stoppedAt.set(loads.get())
+                    ""
+                  }
+                  "Seek" -> {
+                    val target = Regex("<Target>(\\d+):(\\d+):(\\d+)</Target>").find(request.body.readUtf8())!!
+                    val (hours, minutes, seconds) = target.groupValues.drop(1).map { it.toLong() }
+                    if (seeks != true)
+                      return xml(
+                          """<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><s:Fault><faultcode>s:Client</faultcode><faultstring>UPnPError</faultstring><detail><UPnPError xmlns="urn:schemas-upnp-org:control-1-0"><errorCode>701</errorCode><errorDescription>Transition not available</errorDescription></UPnPError></detail></s:Fault></s:Body></s:Envelope>"""
+                        )
+                        .setResponseCode(500)
+                    val at = hours * 3600 + minutes * 60 + seconds
+                    playing.set(android.os.SystemClock.elapsedRealtime() - at * 1000)
+                    exhausted.set(false)
+                    fetch("npt=$at.000-")
                     ""
                   }
                   "Pause" -> {
@@ -635,7 +685,28 @@ class CastorRuntimeTest {
             assertEquals("Resume presses no Pause", pressed, pauses.get())
             assertNull("Resume does not end the cast: $ended", ended)
           }
-          if (samsung && !pauseless) {
+          if (seeks != null) {
+            withTimeout(15_000) { while (data.playback(id).positionMs == null) delay(100) }
+            assertTrue("The receiver is told it may ask for any position: ${offered.get()}", offered.get().startsWith("npt=0.000-30."))
+            val loaded = loads.get()
+            data.seek(id, 20_000)
+            if (seeks) {
+              withTimeout(10_000) { while (answered.get().isEmpty()) delay(25) }
+              assertEquals("The receiver asks for its stream from there", listOf("npt=20.000-"), sought.toList())
+              val from = answered.get().substringAfter("npt=").substringBefore("-").toDouble()
+              assertTrue("It is served the stream from there: ${answered.get()}", from in 10.0..20.0)
+              delay(3000)
+              assertEquals("The receiver is handed no other stream", loaded, loads.get())
+              assertEquals("The receiver is not stopped", 0, stops.get())
+            } else {
+              withTimeout(30_000) { while (loads.get() == loaded) delay(50) }
+              assertEquals("The receiver is stopped once", 1, stops.get())
+              assertEquals("It is stopped before it is handed the stream from there", loaded, stoppedAt.get())
+            }
+            withTimeout(15_000) { while ((data.playback(id).positionMs ?: 0) < 20_000) delay(100) }
+            assertNull("The seek does not end the cast: $ended", ended)
+          }
+          if (samsung && !pauseless && seeks == null) {
             withTimeout(15_000) { while (data.playback(id).positionMs == null) delay(100) }
             val loaded = loads.get()
             val played = plays.get()

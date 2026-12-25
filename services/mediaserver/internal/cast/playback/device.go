@@ -33,4 +33,7 @@ type Request struct {
 	Stream   Stream
 	// Begins is where in the media the stream starts.
 	Begins time.Duration
+	// Asked hears each time the device asks for Stream from a position in time, where castor may have the device seek
+	// it so; nil for a stream castor moves by preparing another (Android extension).
+	Asked <-chan struct{}
 }

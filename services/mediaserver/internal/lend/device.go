@@ -25,6 +25,9 @@ var ErrNotPlaying = errors.New("the device plays no stream yet")
 // ErrNotNative refuses a seek the device cannot make within the stream it plays, so castor prepares one from there.
 var ErrNotNative = errors.New("the device cannot seek within the stream it plays")
 
+// errNotAsked is a device that took a seek within the stream castor makes, and never asked castor for it there.
+var errNotAsked = errors.New("the device took the seek and did not ask for the stream from there")
+
 // Holder is who holds the device paused; it plays while no one does.
 type Holder uint8
 
@@ -94,6 +97,9 @@ type Device struct {
 	at                  time.Duration
 	// original is a stream the device fetches as the source's own file, which it seeks itself (Android extension).
 	original bool
+	// asked hears the device ask for the stream castor makes from another position, nil for a device castor does not have
+	// seek such a stream (Android extension).
+	asked <-chan struct{}
 	// askedAt is the last time anyone asked where the device plays, saidAt the last it answered.
 	askedAt, saidAt time.Time
 	// followEvery is how often Follow asks, health.HeadEvery when zero.
@@ -134,6 +140,7 @@ func (d *Device) Play(ctx context.Context, p playback.Request) error {
 	d.accepted = d.requested
 	d.begins, d.runtime, d.saidAt = p.Begins, p.Stream.Length(), time.Time{}
 	_, d.original = p.Stream.(playback.Source)
+	d.asked = p.Asked
 	if pressed := d.pressed; pressed != nil {
 		d.pressed = nil
 		// The viewer's press is newer than the stream it waited for, so it holds the stream that came.
@@ -370,7 +377,8 @@ func (d *Device) Position(ctx context.Context) (at time.Duration, paused, ok boo
 }
 
 // Seek has the device move to at within the original file it plays: prepared again from there, castor would
-// read and remux it, and the file's own signaling, such as Dolby Vision, would not reach the device.
+// read and remux it, and the file's own signaling, such as Dolby Vision, would not reach the device. A device told that
+// it may ask for a stream castor makes from any position moves within that one too, as its own remote has it do.
 func (d *Device) Seek(ctx context.Context, at time.Duration) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -378,11 +386,18 @@ func (d *Device) Seek(ctx context.Context, at time.Duration) error {
 		return ErrNotPlaying
 	}
 	within := at - d.begins
-	if !d.original || within < 0 || d.runtime > 0 && within > d.runtime {
+	if !d.original && d.asked == nil || within < 0 || d.runtime > 0 && within > d.runtime {
 		return ErrNotNative
 	}
 	seek := &mediav1.DeviceCommand_Call{Operation: &mediav1.DeviceCommand_Call_Seek{Seek: &mediav1.DeviceCommand_Seek{Position: durationpb.New(within)}}}
-	if err := d.done(ctx, seek); err != nil {
+	if d.asked != nil {
+		// Castor makes the stream from there while the device waits, which the viewer sees the playhead at meanwhile.
+		d.at, d.saidAt = within, time.Now()
+		d.publish()
+		if err := d.seekServed(ctx, seek); err != nil {
+			return err
+		}
+	} else if err := d.done(ctx, seek); err != nil {
 		return err
 	}
 	// What the device said before it moved is no longer where it plays.
@@ -390,6 +405,64 @@ func (d *Device) Seek(ctx context.Context, at time.Duration) error {
 	d.at, d.saidAt = within, time.Now()
 	d.publish()
 	return nil
+}
+
+// How long a device is given to answer a seek within the stream castor makes, and then to ask for the stream there. The
+// viewer's seek is answered within ten seconds even where the device does neither and is stopped (leaveWait).
+const (
+	servedSeekWait = 5 * time.Second
+	servedAskWait  = time.Second
+)
+
+// seekServed has the device seek within the stream castor makes. Only its asking castor for the stream from there says it
+// moved: a Samsung answers once the picture is back, however long castor takes to make the stream, and a renderer may take
+// a seek it does nothing with.
+func (d *Device) seekServed(ctx context.Context, seek *mediav1.DeviceCommand_Call) error {
+	select {
+	case <-d.asked:
+	default:
+	}
+	answering, cancel := context.WithTimeout(ctx, servedSeekWait)
+	defer cancel()
+	err := d.done(answering, seek)
+	wait := time.NewTimer(servedAskWait)
+	defer wait.Stop()
+	if err != nil {
+		wait.Reset(0)
+	}
+	select {
+	case <-d.asked:
+		return nil
+	default:
+	}
+	select {
+	case <-d.asked:
+		return nil
+	case <-ctx.Done():
+		return errors.Join(err, context.Cause(ctx))
+	case <-wait.C:
+		return cmp.Or(err, errNotAsked)
+	}
+}
+
+// leaveWait bounds the Stop of a device moved off its stream.
+const leaveWait = 2 * time.Second
+
+// Leave moves the device off the stream it plays, as Reload does. A device that asks for the stream castor makes is stopped
+// first: the stream cut while it plays, a Samsung shows its viewer an error of the network until it is handed the next.
+func (d *Device) Leave(ctx context.Context, at time.Duration) {
+	d.mu.Lock()
+	stop := d.asked != nil && d.streaming()
+	d.mu.Unlock()
+	d.Reload(at)
+	if !stop {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), leaveWait)
+	defer cancel()
+	if err := d.Stop(ctx); err != nil {
+		slog.InfoContext(ctx, "the device did not stop before castor takes its stream away", "error", err)
+	}
 }
 
 // FollowEvery has Follow ask where the device plays each interval rather than every health.HeadEvery, as an app that

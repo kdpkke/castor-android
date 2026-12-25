@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -31,6 +32,9 @@ type remote struct {
 	pauseless bool
 	// unpaused hears the viewer's held pause the device could not make on the stream handed.
 	unpaused chan struct{}
+	// sought is what the device does on a seek, nil for nothing; refuseSeek has it refuse one.
+	sought     func()
+	refuseSeek bool
 }
 
 func (r *remote) device(t *testing.T, at time.Duration) *Device {
@@ -68,6 +72,12 @@ func (r *remote) device(t *testing.T, at time.Duration) *Device {
 				r.presses = append(r.presses, "resume")
 			case *mediav1.DeviceCommand_Call_Seek:
 				r.presses = append(r.presses, "seek "+call.GetSeek().GetPosition().AsDuration().String())
+				if r.refuseSeek {
+					answer.Answer = &mediav1.AnswerRequest_Error{Error: &mediav1.DeviceError{Error: &mediav1.DeviceError_Message{Message: "UPnPError 701"}}}
+				}
+				if r.sought != nil {
+					r.sought()
+				}
 			case *mediav1.DeviceCommand_Call_Position:
 				answer.Answer = &mediav1.AnswerRequest_Position_{Position: &mediav1.AnswerRequest_Position{At: durationpb.New(at), Paused: r.paused}}
 				if late := r.late; late != nil {
@@ -628,6 +638,80 @@ func TestTheDeviceSeeksWithinTheOriginalFileItPlaysAndNothingElse(t *testing.T) 
 		}
 		if want := []string{"play", "seek 30m0s", "play"}; !slices.Equal(r.presses, want) {
 			t.Errorf("the device was pressed %v, want %v: only the original file is sought by the device, from its own start", r.presses, want)
+		}
+	})
+}
+
+// A Samsung UE50RU7170 told of seeks in time moves within the stream castor makes, by asking castor for it from there.
+// One that takes the seek and asks for nothing, or refuses it, has castor prepare the stream instead.
+func TestTheDeviceSeeksWithinTheStreamCastorMakesByAskingForItFromThere(t *testing.T) {
+	for name, c := range map[string]struct {
+		asks, refuses, slow bool
+		want                error
+	}{
+		"it asks for the stream there":                 {asks: true},
+		"it asks, and answers once castor has made it": {asks: true, slow: true},
+		"it answers and asks for nothing":              {want: errNotAsked},
+		"it refuses":                                   {refuses: true, want: errors.New("UPnPError 701")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				asked := make(chan struct{}, 1)
+				r := &remote{refuseSeek: c.refuses}
+				d := r.device(t, 0)
+				r.sought = func() {
+					if c.asks {
+						asked <- struct{}{}
+					}
+					if c.slow {
+						time.Sleep(2 * servedSeekWait)
+					}
+				}
+				ctx := t.Context()
+				stream := playback.Progressive(media.MPEGTS, playback.Finite(time.Hour), true)
+				_ = d.Play(ctx, playback.Request{URL: fromAMinuteIn.URL, Stream: stream, Begins: time.Minute, Asked: asked})
+				// What the device asked for before the seek says nothing of it.
+				asked <- struct{}{}
+				began := time.Now()
+				err := d.Seek(ctx, 31*time.Minute)
+				if (err == nil) != (c.want == nil) || c.want != nil && !errors.Is(err, c.want) && !strings.Contains(err.Error(), c.want.Error()) {
+					t.Errorf("the seek = %v, want %v", err, c.want)
+				}
+				if took := time.Since(began); took > servedSeekWait+servedAskWait {
+					t.Errorf("the viewer's seek took %v, want no more than %v", took, servedSeekWait+servedAskWait)
+				}
+				if want := []string{"play", "seek 30m0s"}; !slices.Equal(r.presses, want) {
+					t.Errorf("the device was pressed %v, want %v", r.presses, want)
+				}
+				if head := r.heads[len(r.heads)-1]; head.GetPosition().AsDuration() != 31*time.Minute {
+					t.Errorf("playhead %v, want 31m in the whole media", head)
+				}
+				if err := d.Seek(ctx, 30*time.Second); !errors.Is(err, ErrNotNative) {
+					t.Errorf("a seek before where the stream begins = %v, want ErrNotNative", err)
+				}
+				time.Sleep(3 * servedSeekWait)
+			})
+		})
+	}
+}
+
+// Cut while it plays, the stream castor makes had a Samsung show an error of the network until it was handed the next.
+func TestADeviceThatAsksForItsStreamIsStoppedBeforeCastorTakesItAway(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for name, asked := range map[string]chan struct{}{"a device that asks": make(chan struct{}, 1), "any other": nil} {
+			r := &remote{}
+			d := r.device(t, 0)
+			ctx := t.Context()
+			_ = d.Play(ctx, playback.Request{URL: fromAMinuteIn.URL, Stream: playback.Progressive(media.MPEGTS, playback.Finite(time.Hour), true), Asked: asked})
+			d.Leave(ctx, time.Minute)
+			d.Leave(ctx, 2*time.Minute)
+			want := []string{"play"}
+			if asked != nil {
+				want = append(want, "stop")
+			}
+			if !slices.Equal(r.presses, want) || d.Where() != 2*time.Minute {
+				t.Errorf("%s was pressed %v and is at %v, want %v at 2m", name, r.presses, d.Where(), want)
+			}
 		}
 	})
 }

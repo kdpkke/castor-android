@@ -2,6 +2,7 @@ package cast
 
 import (
 	"net/url"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -132,4 +133,71 @@ func TestACastPreparedAgainFromASeekShowsWhereTheViewerMovedItUntilTheDeviceSays
 			t.Errorf("the device handed the stream from 5m and 30s into it shows %v, want 5m30s of the hour", h)
 		}
 	})
+}
+
+// A Samsung told of seeks in time makes the viewer's seek itself. Where it does not, castor prepares the stream again, and
+// the device is stopped before its stream is cut: it showed its viewer an error of the network until it had the next.
+func TestADeviceThatAsksForItsStreamMakesTheSeekOrIsStoppedBeforeCastorDoes(t *testing.T) {
+	for name, asks := range map[string]bool{"it asks for the stream there": true, "it does not": false} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				line := lend.NewLine()
+				t.Cleanup(line.Leave)
+				asked := make(chan struct{}, 1)
+				var order []string
+				go func() {
+					for {
+						var cmd *mediav1.DeviceCommand
+						select {
+						case cmd = <-line.Outbox():
+						case <-line.Done():
+							return
+						}
+						call := cmd.GetCall()
+						switch call.GetOperation().(type) {
+						case *mediav1.DeviceCommand_Call_Seek:
+							order = append(order, "seek")
+							if asks {
+								asked <- struct{}{}
+							}
+						case *mediav1.DeviceCommand_Call_Stop:
+							order = append(order, "stop")
+						}
+						line.Answer(&mediav1.AnswerRequest{CommandId: call.GetId(), Answer: &mediav1.AnswerRequest_Done_{Done: &mediav1.AnswerRequest_Done{}}})
+					}
+				}()
+				c := &cast{ctx: t.Context(), seeks: make(chan recovery.Seek)}
+				c.now = latest.New(view{status: &castorv1.CastStatus{State: &castorv1.CastStatus_Casting{Casting: &castorv1.CastingStatus{Attempt: 1}}}})
+				d := lend.NewDevice(line, media.Capabilities{}, func() {}, c.heard, func() {})
+				c.device.Store(d)
+				go func() {
+					select {
+					case s := <-c.seeks:
+						s.Leaving()
+						s.Accepted <- nil
+						// Recovery cuts the stream from here on.
+						order = append(order, "cut")
+					case <-line.Done():
+					}
+				}()
+				ctx := t.Context()
+				_ = d.Play(ctx, playback.Request{URL: &url.URL{Scheme: "http", Host: "castor"}, Stream: playback.Progressive(media.MPEGTS, playback.Finite(time.Hour), true), Asked: asked})
+				if err := c.seek(ctx, 20*time.Minute); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				want := []string{"seek", "stop", "cut"}
+				if asks {
+					want = want[:1]
+				}
+				if !slices.Equal(order, want) {
+					t.Errorf("the seek went %v, want %v", order, want)
+				}
+				now, _ := c.now.Load()
+				if at := now.status.GetCasting().GetPlayhead().GetPosition().AsDuration(); at != 20*time.Minute {
+					t.Errorf("the playhead shows %v, want 20m", at)
+				}
+			})
+		})
+	}
 }

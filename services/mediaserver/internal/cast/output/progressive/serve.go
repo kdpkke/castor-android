@@ -101,6 +101,9 @@ func (s *Stream) writeHeaders(w http.ResponseWriter, r *http.Request) {
 		for k, v := range s.o.TimeSeekHeaders {
 			w.Header().Set(k, v)
 		}
+		if len(s.o.TimeSeekHeaders) > 0 {
+			s.stateRange(w, r)
+		}
 		output.SetMediaInfo(w, r, s.runtime)
 	}
 }

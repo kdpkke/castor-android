@@ -107,7 +107,7 @@ type exchange struct {
 
 // answeredHeaders are the response headers a renderer decides on; any other is the same for every device.
 var answeredHeaders = []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges",
-	"transferMode.dlna.org", "contentFeatures.dlna.org", "TimeSeekRange.dlna.org", "MediaInfo.sec", "CaptionInfo.sec", "Connection"}
+	"transferMode.dlna.org", "contentFeatures.dlna.org", "TimeSeekRange.dlna.org", "X-AvailableSeekRange", "MediaInfo.sec", "CaptionInfo.sec", "Connection"}
 
 // askedHeaders are what a DLNA renderer asks the server to say of a stream, beside its bytes.
 var askedHeaders = []string{"getcontentFeatures.dlna.org", "getMediaInfo.sec", "getCaptionInfo.sec", "transferMode.dlna.org"}
