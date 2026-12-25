@@ -145,6 +145,15 @@ class CastorRuntimeTest {
   fun aReceiverWithoutPauseIsStoppedWhereItPlaysAndResumedFromThere() =
     castFixture(false, pauseless = true)
 
+  // A Samsung UE50RU7170 refused Pause with UPnP 701 while an original file played on. This receiver does so unless the
+  // file's response says that its bytes can be sought, which is what Jellyfin's Samsungs needed.
+  @Test
+  fun anOriginalFileIsServedSoThatASamsungPausesIt() = castFixture(false, quality = "native", samsung = true)
+
+  @Test
+  fun aReceiverThatWillNotPauseWhatItPlaysIsStoppedAndResumedFromThere() =
+    castFixture(false, pauseless = true, samsung = true)
+
   // The Gigaset's seeks of ten seconds each took six: every one read the source again. Within what the read holds,
   // the engine makes the speaker's stream again from there and hands it over at once.
   @Test
@@ -164,6 +173,7 @@ class CastorRuntimeTest {
     quality: String = "90",
     pauseless: Boolean = false,
     speaker: Boolean = false,
+    samsung: Boolean = false,
   ) = runBlocking {
     grantPermissions()
     ActivityScenario.launch(MainActivity::class.java).use { activity ->
@@ -271,6 +281,9 @@ class CastorRuntimeTest {
         val stops = java.util.concurrent.atomic.AtomicInteger()
         val originReads = java.util.concurrent.atomic.AtomicInteger()
         val exhausted = java.util.concurrent.atomic.AtomicBoolean()
+        val paused = java.util.concurrent.atomic.AtomicBoolean()
+        // What the stream's response says of it, by which a Samsung decides whether it pauses.
+        val features = java.util.concurrent.atomic.AtomicReference("")
         fun playedOut() =
           exhausted.get() &&
             (renewing ||
@@ -404,14 +417,18 @@ class CastorRuntimeTest {
                   }
                   "Play" -> {
                     plays.incrementAndGet()
+                    // Play on a paused receiver goes on with what it holds, with no new request.
+                    if (paused.getAndSet(false)) return xml("""<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:PlayResponse xmlns:u="$type"/></s:Body></s:Envelope>""")
                     if (stalledLive) confirmed.countDown()
                     playing.set(android.os.SystemClock.elapsedRealtime())
                     fetches.launch {
                       val response = URL(uri).openConnection() as HttpURLConnection
                       response.connectTimeout = 15_000
                       response.readTimeout = 30_000
+                      if (samsung) response.setRequestProperty("getcontentFeatures.dlna.org", "1")
                       try {
                         response.inputStream.use { input ->
+                          features.set(response.getHeaderField("contentFeatures.dlna.org").orEmpty())
                           val buffer = ByteArray(4096)
                           while (true) {
                             val count = input.read(buffer)
@@ -454,7 +471,7 @@ class CastorRuntimeTest {
                     ""
                   }
                   "GetTransportInfo" ->
-                    "<CurrentTransportState>${if (playedOut()) "STOPPED" else "PLAYING"}</CurrentTransportState><CurrentTransportStatus>OK</CurrentTransportStatus><CurrentSpeed>1</CurrentSpeed>"
+                    "<CurrentTransportState>${if (paused.get()) "PAUSED_PLAYBACK" else if (playedOut()) "STOPPED" else "PLAYING"}</CurrentTransportState><CurrentTransportStatus>OK</CurrentTransportStatus><CurrentSpeed>1</CurrentSpeed>"
                   "GetPositionInfo" -> {
                     val seconds =
                       if (stalledLive) 1L
@@ -475,11 +492,18 @@ class CastorRuntimeTest {
                   "Pause" -> {
                     pauses.incrementAndGet()
                     // Gigaset's speakers have no Pause: they answer it with UPnP 401, every time.
-                    if (pauseless)
+                    val refusal =
+                      when {
+                        samsung && (pauseless || "DLNA.ORG_OP=01" !in features.get()) -> 701 to "Transition not available"
+                        pauseless -> 401 to "Invalid Action"
+                        else -> null
+                      }
+                    if (refusal != null)
                       return xml(
-                          """<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><s:Fault><faultcode>s:Client</faultcode><faultstring>UPnPError</faultstring><detail><UPnPError xmlns="urn:schemas-upnp-org:control-1-0"><errorCode>401</errorCode><errorDescription>Invalid Action</errorDescription></UPnPError></detail></s:Fault></s:Body></s:Envelope>"""
+                          """<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><s:Fault><faultcode>s:Client</faultcode><faultstring>UPnPError</faultstring><detail><UPnPError xmlns="urn:schemas-upnp-org:control-1-0"><errorCode>${refusal.first}</errorCode><errorDescription>${refusal.second}</errorDescription></UPnPError></detail></s:Fault></s:Body></s:Envelope>"""
                         )
                         .setResponseCode(500)
+                    paused.set(true)
                     ""
                   }
                   else -> return MockResponse().setResponseCode(500)
@@ -577,7 +601,9 @@ class CastorRuntimeTest {
             val played = plays.get()
             val loaded = loads.get()
             data.pause(id, true)
-            assertEquals("Pause is pressed once on the receiver", 1, pauses.get())
+            // A refusal between two states may pass, so a receiver that has Pause is asked once more.
+            val pressed = if (samsung) 2 else 1
+            assertEquals("Pause is pressed on the receiver", pressed, pauses.get())
             assertEquals("The receiver without Pause is stopped instead", 1, stops.get())
             withTimeout(5000) { while (!data.playback(id).paused) delay(50) }
             val held = data.playback(id)
@@ -593,8 +619,22 @@ class CastorRuntimeTest {
             withTimeout(5000) { while (data.playback(id).paused) delay(50) }
             withTimeout(15_000) { while (data.playback(id).resuming) delay(100) }
             assertTrue("The receiver still has no pause of its own", data.playback(id).pauseless)
-            assertEquals("Resume presses no Pause", 1, pauses.get())
+            assertEquals("Resume presses no Pause", pressed, pauses.get())
             assertNull("Resume does not end the cast: $ended", ended)
+          }
+          if (samsung && !pauseless) {
+            withTimeout(15_000) { while (data.playback(id).positionMs == null) delay(100) }
+            val loaded = loads.get()
+            val played = plays.get()
+            data.pause(id, true)
+            assertEquals("The receiver pauses at the first press; it was told ${features.get()}", 1, pauses.get())
+            withTimeout(5000) { while (!data.playback(id).paused) delay(50) }
+            assertFalse("The receiver has a pause of its own", data.playback(id).pauseless)
+            data.pause(id, false)
+            withTimeout(5000) { while (data.playback(id).paused) delay(50) }
+            assertEquals("Resume presses Play on what the receiver holds", played + 1, plays.get())
+            assertEquals("Resume hands the receiver nothing new", loaded, loads.get())
+            assertEquals("The receiver is not stopped", 0, stops.get())
           }
           if (speaker) {
             withTimeout(15_000) { while (data.playback(id).positionMs == null) delay(100) }

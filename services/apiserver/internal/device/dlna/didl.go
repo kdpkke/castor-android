@@ -17,7 +17,8 @@ var captionKinds = map[mediav1.CaptionFormat]string{
 	mediav1.CaptionFormat_CAPTION_FORMAT_VTT: "vtt",
 }
 
-// streamed has every progressive format served with DLNA's streaming transfer headers.
+// streamed has every progressive format served with DLNA's streaming transfer headers, and a source's own file with what
+// the renderer's metadata says of it.
 func streamed(caps *mediav1.Capabilities, sinks map[mediav1.Container]sinkEntry) {
 	for _, f := range caps.GetFormats() {
 		if progressive := f.GetProgressive(); progressive != nil {
@@ -26,12 +27,21 @@ func streamed(caps *mediav1.Capabilities, sinks map[mediav1.Container]sinkEntry)
 				"Accept-Ranges":         "none",
 				"transferMode.dlna.org": "Streaming",
 			}
-			// A speaker is served its sound as the type it named, which may differ from the container's own, as audio/mp4 does.
-			if f.GetAudio() != nil {
-				for container, progressiveContainer := range progressiveContainers {
-					if entry, ok := sinks[container]; ok && progressiveContainer == progressive.GetContainer() && sound(entry) {
-						progressive.ServedHeaders["Content-Type"] = entry.mime
-					}
+			for container, progressiveContainer := range progressiveContainers {
+				entry, ok := sinks[container]
+				if !ok || progressiveContainer != progressive.GetContainer() {
+					continue
+				}
+				// A speaker is served its sound as the type it named, which may differ from the container's own, as audio/mp4 does.
+				if f.GetAudio() != nil && sound(entry) {
+					progressive.ServedHeaders["Content-Type"] = entry.mime
+				}
+				// A renderer may go by the response alone. A Samsung UE50RU7170 refused every Pause with 701 while a file played
+				// whose response did not say, as its metadata did, that its bytes can be sought; Jellyfin's Samsungs, which
+				// refused it too, pause since its responses do (jellyfin/jellyfin#1291).
+				progressive.SourceHeaders = map[string]string{
+					"Content-Type":             entry.mime,
+					"contentFeatures.dlna.org": stated(entry, &mediav1.DeviceCommand_Play{Stream: &mediav1.DeviceCommand_Play_Source_{Source: &mediav1.DeviceCommand_Play_Source{}}}),
 				}
 			}
 		}

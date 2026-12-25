@@ -32,6 +32,7 @@ func TestEveryRequestOfADeviceIsLoggedWithWhatItWasAnswered(t *testing.T) {
 	get := httptest.NewRequest(http.MethodGet, pub.URL("stream.ts").String(), nil)
 	get.Header.Set("User-Agent", "Neptune/1.1.3")
 	get.Header.Set("TimeSeekRange.dlna.org", "npt=0:02:12.000-")
+	get.Header.Set("getcontentFeatures.dlna.org", "1")
 	d.ServeHTTP(httptest.NewRecorder(), get)
 	unknown := httptest.NewRequest(http.MethodHead, "http://media.test/media/not-a-cast/stream.ts", nil)
 	d.ServeHTTP(httptest.NewRecorder(), unknown)
@@ -40,6 +41,7 @@ func TestEveryRequestOfADeviceIsLoggedWithWhatItWasAnswered(t *testing.T) {
 	for _, want := range []string{
 		`msg="media answered" method=GET file=/stream.ts`, `user_agent=Neptune/1.1.3`, `time_seek="npt=0:02:12.000-"`,
 		`status=200`, `headers.Content-Type=video/mp2t`, `headers.transferMode.dlna.org=Streaming`,
+		`asked.getcontentFeatures.dlna.org=1`,
 		`msg="media request ended" method=GET file=/stream.ts`, `bytes=7`,
 		`msg="a device asked for media no cast publishes" method=HEAD file=stream.ts`,
 	} {

@@ -46,6 +46,8 @@ internal object DebugLog {
   private val folder = "${Environment.DIRECTORY_DOWNLOADS}/Castor/"
   // Past this size the file starts over, keeping the latest lines without filling the phone.
   private const val LIMIT = 32L * 1024 * 1024
+  // How long sending a log waits for Android to know its size, which takes it well under a second.
+  private const val SIZE_WAIT_MS = 2000L
 
   // Opening and closing the file take this lock, so they happen one after the other.
   private val files = Any()
@@ -117,11 +119,53 @@ internal object DebugLog {
   // thread.
   fun location(context: Context): String? = latest(context)?.location
 
-  // The latest log as other apps can read it once Castor lets them; null while there is none.
+  // The latest log as other apps can read it once Castor lets them; null while there is none. It waits for Android's
+  // storage, so not on the main thread.
   fun uri(context: Context): Uri? {
-    synchronized(this) { runCatching { out?.flush() } }
-    return latest(context)?.uri
+    val written = synchronized(this) { settle(context) }
+    val file = latest(context) ?: return null
+    if (written != null && written.uri == file.uri) awaitSize(context, file.uri)
+    return file.uri
   }
+
+  // Holds this object's lock. Android tells other apps the size a file had when it was last closed: the log Castor
+  // still writes is told as 0 bytes, which a share sheet shows and an app may take for an empty file. So it is closed,
+  // and written on from its end. It returns the file closed, null where none was.
+  private fun settle(context: Context): LogFile? {
+    val open = out ?: return null
+    val file = current ?: return null
+    try {
+      open.flush()
+      if (Build.VERSION.SDK_INT < 29) return null
+      open.close()
+      val next =
+        ParcelFileDescriptor.AutoCloseOutputStream(
+          context.contentResolver.openFileDescriptor(file.uri, "wa") ?: error("Android did not open ${file.uri}")
+        )
+      stream = next
+      out = next.bufferedWriter()
+      return file
+    } catch (error: Exception) {
+      // The file was removed or the storage is full, as when a line cannot be written.
+      Log.w(TAG, "The debug log could not be made ready to send", error)
+      close()
+      return null
+    }
+  }
+
+  // Android notes a closed file's size a moment later, on a thread of its own.
+  private fun awaitSize(context: Context, uri: Uri) {
+    val until = SystemClock.elapsedRealtime() + SIZE_WAIT_MS
+    while (size(context, uri) == 0L && SystemClock.elapsedRealtime() < until) Thread.sleep(50)
+  }
+
+  private fun size(context: Context, uri: Uri): Long? =
+    runCatching {
+        context.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.SIZE), null, null, null)?.use {
+          if (it.moveToFirst()) it.getLong(0) else null
+        }
+      }
+      .getOrNull()
 
   // The share sheet that sends the latest log, or null while there is none.
   fun share(context: Context): Intent? = uri(context)?.let(::send)

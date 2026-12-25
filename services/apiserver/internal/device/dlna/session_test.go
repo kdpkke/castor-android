@@ -548,6 +548,59 @@ func TestAPauseTheRendererDoesNotHaveIsRefusedAsUnsupported(t *testing.T) {
 	}
 }
 
+func TestAPauseRefusedWhileTheRendererPlaysOnIsOneItCannotMake(t *testing.T) {
+	for _, tt := range []struct {
+		name, state string
+		refusals    int
+		pauses      int
+		unsupported bool
+		refused     bool
+	}{
+		// A Samsung UE50RU7170 with a file it does not take for one it can hold.
+		{"refused each time while it plays", "PLAYING", 9, 2, true, true},
+		{"refused once, then taken", "PLAYING", 1, 2, false, false},
+		{"refused while it loads", "TRANSITIONING", 9, 1, false, true},
+		{"refused with nothing playing", "STOPPED", 9, 1, false, true},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			pauses := 0
+			client := soap.NewSOAPClient(url.URL{Scheme: "http", Host: "192.0.2.10", Path: "/control"})
+			client.HTTPClient.Transport = actionTransport(func(r *http.Request) (*http.Response, error) {
+				var action string
+				for name, values := range r.Header {
+					if strings.EqualFold(name, "SOAPAction") && len(values) > 0 {
+						action = strings.Split(strings.Trim(values[0], `"`), "#")[1]
+					}
+				}
+				answer := ""
+				switch action {
+				case "Pause":
+					if pauses++; pauses <= tt.refusals {
+						body := `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><s:Fault><faultcode>s:Client</faultcode><faultstring>UPnPError</faultstring><detail><UPnPError xmlns="urn:schemas-upnp-org:control-1-0"><errorCode>701</errorCode><errorDescription>Transition not available</errorDescription></UPnPError></detail></s:Fault></s:Body></s:Envelope>`
+						return &http.Response{StatusCode: http.StatusInternalServerError, Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body))}, nil
+					}
+				case "GetTransportInfo":
+					answer = "<CurrentTransportState>" + tt.state + "</CurrentTransportState><CurrentTransportStatus>OK</CurrentTransportStatus><CurrentSpeed>1</CurrentSpeed>"
+				case "GetCurrentTransportActions":
+					answer = "<Actions>Play,Stop</Actions>"
+				default:
+					t.Errorf("unexpected action %s", action)
+				}
+				body := `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:` + action + `Response xmlns:u="urn:schemas-upnp-org:service:AVTransport:1">` + answer + `</u:` + action + `Response></s:Body></s:Envelope>`
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body))}, nil
+			})
+			s := &session{transport: goupnp.ServiceClient{SOAPClient: client, Service: &goupnp.Service{ServiceType: "urn:schemas-upnp-org:service:AVTransport:1"}}}
+			err := s.Pause(t.Context())
+			if (err != nil) != tt.refused || errors.Is(err, device.ErrUnsupportedControl) != tt.unsupported || pauses != tt.pauses {
+				t.Errorf("%s: Pause = %v after %d tries, want refused %v, unsupported %v after %d", tt.name, err, pauses, tt.refused, tt.unsupported, tt.pauses)
+			}
+			if tt.refused && !upnpError(err, transitionUnavailable) {
+				t.Errorf("%s: the renderer's own answer is lost: %v", tt.name, err)
+			}
+		})
+	}
+}
+
 func TestAStopRefusedWithNothingLoadedHasNothingToStop(t *testing.T) {
 	for state, refused := range map[string]bool{"NO_MEDIA_PRESENT": false, "STOPPED": false, "PLAYING": true} {
 		client := soap.NewSOAPClient(url.URL{Scheme: "http", Host: "192.0.2.10", Path: "/control"})

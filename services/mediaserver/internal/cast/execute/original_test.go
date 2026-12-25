@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/stupside/castor/services/mediaserver/internal/media"
 )
@@ -39,6 +40,28 @@ func TestAForwardedFileReturnsSamsungCaptionInfoOnlyWhenRequested(t *testing.T) 
 					t.Errorf("%s published=%t requested=%t: header=%q status=%d, want %q and 206", method, published, requested, got, rec.Code, want)
 				}
 			}
+		}
+	}
+}
+
+func TestAForwardedFileSaysHowLongItPlaysOnlyWhenASamsungAsks(t *testing.T) {
+	for _, tt := range []struct {
+		length time.Duration
+		asked  bool
+		want   string
+	}{
+		{time.Hour + 1500*time.Millisecond, true, "SEC_Duration=3601500;"},
+		{time.Hour, false, ""},
+		{0, true, ""},
+	} {
+		req := httptest.NewRequest(http.MethodHead, "/source.mkv", nil)
+		if tt.asked {
+			req.Header.Set("getMediaInfo.sec", "1")
+		}
+		rec := httptest.NewRecorder()
+		withMediaInfo(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }), tt.length).ServeHTTP(rec, req)
+		if got := rec.Header().Get("MediaInfo.sec"); got != tt.want {
+			t.Errorf("length %v, asked %v: MediaInfo.sec = %q, want %q", tt.length, tt.asked, got, tt.want)
 		}
 	}
 }

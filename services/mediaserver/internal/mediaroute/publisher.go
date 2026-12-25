@@ -107,7 +107,10 @@ type exchange struct {
 
 // answeredHeaders are the response headers a renderer decides on; any other is the same for every device.
 var answeredHeaders = []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges",
-	"transferMode.dlna.org", "contentFeatures.dlna.org", "TimeSeekRange.dlna.org", "Connection"}
+	"transferMode.dlna.org", "contentFeatures.dlna.org", "TimeSeekRange.dlna.org", "MediaInfo.sec", "CaptionInfo.sec", "Connection"}
+
+// askedHeaders are what a DLNA renderer asks the server to say of a stream, beside its bytes.
+var askedHeaders = []string{"getcontentFeatures.dlna.org", "getMediaInfo.sec", "getCaptionInfo.sec", "transferMode.dlna.org"}
 
 func (e *exchange) WriteHeader(code int) {
 	if e.status == 0 && code >= http.StatusOK {
@@ -119,9 +122,15 @@ func (e *exchange) WriteHeader(code int) {
 			}
 		}
 		r := e.request
+		asked := make([]any, 0, 2*len(askedHeaders))
+		for _, name := range askedHeaders {
+			if v := r.Header.Get(name); v != "" {
+				asked = append(asked, name, v)
+			}
+		}
 		slog.InfoContext(e.ctx, "media answered", "method", r.Method, "file", r.URL.Path, "from", r.RemoteAddr,
 			"user_agent", r.UserAgent(), "range", r.Header.Get("Range"), "time_seek", r.Header.Get("TimeSeekRange.dlna.org"),
-			"status", code, "after", e.headed.Round(time.Millisecond), slog.Group("headers", answered...))
+			"status", code, "after", e.headed.Round(time.Millisecond), slog.Group("asked", asked...), slog.Group("headers", answered...))
 	}
 	e.ResponseWriter.WriteHeader(code)
 }

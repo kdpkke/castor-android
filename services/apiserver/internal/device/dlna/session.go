@@ -63,6 +63,8 @@ var _ device.Device = (*session)(nil)
 const (
 	transportLockedAttempts = 5
 	transportLockedDelay    = 300 * time.Millisecond
+	// pauseRetryDelay is how long a renderer that refused Pause while it plays is left before it is asked once more.
+	pauseRetryDelay = 300 * time.Millisecond
 )
 
 // Play hands over one video resource, announcing the caption to show beside it when there is one.
@@ -235,15 +237,41 @@ func shownCaption(captions []*mediav1.DeviceCommand_Caption) *mediav1.DeviceComm
 }
 
 func (s *session) Pause(ctx context.Context) error {
-	err := s.action(ctx, "Pause", &struct{ InstanceID string }{"0"})
+	pause := func() error { return s.action(ctx, "Pause", &struct{ InstanceID string }{"0"}) }
+	err := pause()
+	// A Samsung UE50RU7170 has Pause, and refuses it for a stream it does not take for one it can hold, each time. One
+	// refused between two states is asked for again, and only a renderer that plays on through both cannot pause this.
+	playsOn := upnpError(err, transitionUnavailable) && s.playsOn(ctx)
+	if playsOn {
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("pausing playback: %w", errors.Join(err, context.Cause(ctx)))
+		case <-time.After(pauseRetryDelay):
+		}
+		err = pause()
+		playsOn = upnpError(err, transitionUnavailable) && s.playsOn(ctx)
+	}
 	// A renderer without Pause, as Gigaset's speakers, answers it as an action it does not have: castor holds it another way.
-	if upnpError(err, invalidAction) || upnpError(err, optionalActionNotImplemented) {
+	if playsOn || upnpError(err, invalidAction) || upnpError(err, optionalActionNotImplemented) {
 		err = fmt.Errorf("%w: %w", device.ErrUnsupportedControl, err)
 	}
 	if err != nil {
 		return fmt.Errorf("pausing playback: %w", err)
 	}
 	return nil
+}
+
+// playsOn is whether the renderer still plays after it refused a pause, logged with the actions it says it takes now.
+func (s *session) playsOn(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, actionTimeout)
+	defer cancel()
+	info, err := s.transportInfo(ctx)
+	var allowed struct{ Actions string }
+	asked := s.transport.SOAPClient.PerformActionCtx(ctx, s.transport.Service.ServiceType,
+		"GetCurrentTransportActions", &struct{ InstanceID string }{"0"}, &allowed)
+	slog.InfoContext(ctx, "the renderer refused to pause", "device", s.name(), "state", info.CurrentTransportState,
+		"state_error", err, "actions", allowed.Actions, "actions_error", asked)
+	return err == nil && info.CurrentTransportState == statePlaying
 }
 
 func (s *session) Resume(ctx context.Context) error {

@@ -1,6 +1,7 @@
 package media
 
 import (
+	"maps"
 	"net/url"
 	"slices"
 )
@@ -24,6 +25,19 @@ func (c Capabilities) Served(contentType string) map[string]string {
 		}
 	}
 	return nil
+}
+
+// Forwarded is the headers a response carries that forwards a source of contentType as it is.
+func (c Capabilities) Forwarded(contentType string) map[string]string {
+	headers := map[string]string{}
+	for _, f := range c.Formats {
+		if f.Transport.ContentType() == contentType {
+			maps.Copy(headers, f.ServedHeaders)
+			maps.Copy(headers, f.SourceHeaders)
+			break
+		}
+	}
+	return headers
 }
 
 // IndexFirst reports whether the device is given a file of contentType with its index ahead of its media.
@@ -154,6 +168,8 @@ type FormatSupport struct {
 	Captions      []CaptionFormat
 	ExtraSegments SegmentEncodings
 	ServedHeaders map[string]string
+	// SourceHeaders are set over ServedHeaders where the source's own file is forwarded.
+	SourceHeaders map[string]string
 	// DolbyVisionEntry is an HLS player that shows Dolby Vision only from a dvh1 sample entry.
 	DolbyVisionEntry bool
 	// IndexFirst is a player that may read a file from its start alone, and so find no index kept after the media.

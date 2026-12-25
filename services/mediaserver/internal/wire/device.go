@@ -123,7 +123,8 @@ func FromCapabilities(c *mediav1.Capabilities) media.Capabilities {
 			continue
 		}
 		support := media.FormatSupport{
-			Transport: transport, ServedHeaders: f.GetProgressive().GetServedHeaders(), IndexFirst: f.GetProgressive().GetIndexFirst(),
+			Transport: transport, ServedHeaders: f.GetProgressive().GetServedHeaders(), SourceHeaders: f.GetProgressive().GetSourceHeaders(),
+			IndexFirst:       f.GetProgressive().GetIndexFirst(),
 			DolbyVisionEntry: f.GetHls().GetDolbyVisionEntry(),
 		}
 		if slices.Contains(f.GetHls().GetExtraSegmentFormats(), mediav1.HLSSupport_EXTRA_SEGMENT_FORMAT_TIKTIKPX) {

@@ -1,6 +1,7 @@
 package com.muratoreware.castorandroid
 
 import android.os.Build
+import android.provider.OpenableColumns
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -89,6 +90,24 @@ class DebugLogTest {
     // The earlier file stays, for the user to pick and send.
     assertTrue(read(first).contains("old line"))
     assertNotNull(DebugLog.share(context))
+  }
+
+  // The log is sent while Castor still writes it: other apps read its size from Android, which said 0 bytes.
+  @Test
+  fun aLogIsSentWithItsSizeWhileItIsStillWritten() {
+    DebugLog.enable(context, true)
+    DebugLog.engine("first line")
+    val uri = DebugLog.uri(context)!!
+    val text = read(uri)
+    val told =
+      context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)!!.use {
+        assertTrue(it.moveToFirst())
+        it.getLong(0)
+      }
+    assertTrue("Android tells other apps the log has $told bytes: $text", told >= text.indexOf("first line"))
+    DebugLog.engine("second line")
+    val later = read(DebugLog.uri(context)!!)
+    assertTrue(later, later.contains("first line") && later.contains("second line"))
   }
 
   @Test

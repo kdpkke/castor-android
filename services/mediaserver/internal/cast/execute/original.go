@@ -1,6 +1,7 @@
 package execute
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -107,13 +108,15 @@ func (s *preparation) original(kind compose.Kind, captions []media.Caption) (*ur
 	if kind == compose.Handoff {
 		return primary.URL, source, nil
 	}
-	target, err := s.publishSource(primary, kind, captions)
+	target, err := s.publishSource(primary, kind, captions, source.Length())
 	return target, source, err
 }
 
 // publishSource keeps the file's local URL available for the lifetime of this attempt.
-func (s *preparation) publishSource(in media.Input, kind compose.Kind, captions []media.Caption) (*url.URL, error) {
-	served := s.playbackCapabilities().Served(in.ContentType)
+func (s *preparation) publishSource(in media.Input, kind compose.Kind, captions []media.Caption, length time.Duration) (*url.URL, error) {
+	served := s.playbackCapabilities().Forwarded(in.ContentType)
+	// The device may name the type its own way, as video/x-mkv for Matroska.
+	contentType := cmp.Or(served["Content-Type"], in.ContentType)
 	name := forward.Name(in.ContentType)
 	mux := http.NewServeMux()
 	client := &http.Client{Transport: forward.Transport()}
@@ -124,16 +127,16 @@ func (s *preparation) publishSource(in media.Input, kind compose.Kind, captions 
 	})
 	var handler http.Handler
 	if kind == compose.Redirect {
-		handler = forward.Redirect(client, in.URL, in.ContentType, served)
+		handler = forward.Redirect(client, in.URL, contentType, served)
 	} else {
-		file := forward.Handler(client, in.URL, in.Headers, in.ContentType, served)
+		file := forward.Handler(client, in.URL, in.Headers, contentType, served)
 		if s.playbackCapabilities().IndexFirst(in.ContentType) {
 			var moved bool
 			var err error
-			file, moved, err = forward.IndexFirst(s.ctx, client, in.URL, in.Headers, in.ContentType, served)
+			file, moved, err = forward.IndexFirst(s.ctx, client, in.URL, in.Headers, contentType, served)
 			slog.InfoContext(s.ctx, "the device is given an MP4 with its index first", "index_moved", moved, "error", err)
 		}
-		handler = withCaptionInfo(s.ctx, file, captions)
+		handler = withMediaInfo(withCaptionInfo(s.ctx, file, captions), length)
 	}
 	mux.Handle("GET /"+name, handler)
 	pub, err := s.Publisher.Publish(s.ctx, mux)
@@ -163,6 +166,16 @@ func withCaptionInfo(ctx context.Context, next http.Handler, published []media.C
 			}
 			slog.InfoContext(ctx, "stream caption info requested", "from", r.RemoteAddr, "method", r.Method,
 				"sent", captionURL != "", "reason", reason)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// withMediaInfo answers a Samsung renderer asking a forwarded source how long it plays.
+func withMediaInfo(next http.Handler, length time.Duration) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if length > 0 && len(r.Header.Values("getMediaInfo.sec")) > 0 {
+			w.Header().Set("MediaInfo.sec", fmt.Sprintf("SEC_Duration=%d;", length.Milliseconds()))
 		}
 		next.ServeHTTP(w, r)
 	})

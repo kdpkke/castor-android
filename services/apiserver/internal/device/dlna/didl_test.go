@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"buf.build/go/protovalidate"
+
 	mediav1 "github.com/stupside/castor/gen/castor/media/v1"
 	castorv1 "github.com/stupside/castor/gen/castor/v1"
 	"github.com/stupside/castor/services/apiserver/internal/device"
@@ -58,6 +60,41 @@ func TestAProgressiveStreamIsServedWithTheDLNAStreamingHeaders(t *testing.T) {
 		if p := f.GetProgressive(); p != nil && p.GetServedHeaders()["transferMode.dlna.org"] != "Streaming" {
 			t.Errorf("%v is served with %v, want transferMode Streaming", p.GetContainer(), p.GetServedHeaders())
 		}
+	}
+}
+
+// A Samsung UE50RU7170 names Matroska video/x-mkv, and refused to pause a file whose response did not carry the
+// features its metadata stated.
+func TestAForwardedFileIsServedAsItsMetadataStatesIt(t *testing.T) {
+	caps, sinks := parseSinkProtocolInfo("http-get:*:video/x-mkv:*,http-get:*:video/mp4:DLNA.ORG_PN=AVC_MP4_MP_HD_AAC;DLNA.ORG_FLAGS=8D100000000000000000000000000000")
+	streamed(caps, sinks)
+	if err := protovalidate.Validate(caps); err != nil {
+		t.Fatal(err)
+	}
+	stream := &url.URL{Scheme: "http", Host: "192.0.2.1:8080", Path: "/source"}
+	checked := 0
+	for container, progressive := range progressiveContainers {
+		for _, f := range caps.GetFormats() {
+			if f.GetProgressive().GetContainer() != progressive {
+				continue
+			}
+			checked++
+			headers := f.GetProgressive().GetSourceHeaders()
+			metadata, err := buildDIDLMetadata(sinks[container], device.Playback{URL: stream, Play: devicetest.Source(container)}, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := `protocolInfo="http-get:*:` + headers["Content-Type"] + ":" + headers["contentFeatures.dlna.org"] + `"`
+			if !strings.Contains(metadata, want) || !strings.Contains(headers["contentFeatures.dlna.org"], "DLNA.ORG_OP=01") {
+				t.Errorf("%v is served with %v, want what its metadata states: %s", container, headers, metadata)
+			}
+			if _, ok := f.GetProgressive().GetServedHeaders()["contentFeatures.dlna.org"]; ok {
+				t.Errorf("%v: a stream castor makes is served as a file whose bytes can be sought", container)
+			}
+		}
+	}
+	if checked < 2 {
+		t.Fatalf("checked %d formats, want Matroska and MP4: %v", checked, caps)
 	}
 }
 

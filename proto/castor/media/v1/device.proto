@@ -120,6 +120,18 @@ message ProgressiveSupport {
   // index_first is a renderer that may read a file from its start alone, so an original whose index comes last is
   // forwarded with it moved ahead of the media. Upstream proposal.
   bool index_first = 1000;
+  // source_headers are set, over served_headers, on a response that forwards the source's own file. Upstream proposal.
+  map<string, string> source_headers = 1001 [(buf.validate.field).map = {
+    keys: {
+      string: {well_known_regex: KNOWN_REGEX_HTTP_HEADER_NAME}
+    }
+    values: {
+      string: {
+        well_known_regex: KNOWN_REGEX_HTTP_HEADER_VALUE
+        strict: false
+      }
+    }
+  }];
 }
 
 message HLSSupport {
