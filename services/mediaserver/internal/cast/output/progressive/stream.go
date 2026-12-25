@@ -47,6 +47,9 @@ type run struct {
 	next  *successor
 	began time.Duration
 	gen   int
+	// from is the byte the run begins at, a keyframe of spool past its start where tables are what a reader needs first.
+	from   int64
+	tables []byte
 }
 
 // successor is the buffer the stream carries on with from byte at.
@@ -61,7 +64,8 @@ var errRestarted = errors.New("the stream began again from another position")
 // Continue serves next after byte at, false where a client was written too close to at.
 func (s *Stream) Continue(at int64, next *storage.Spool) bool {
 	r := s.run.Load()
-	if handed, _ := s.audience.handed(); r.next != nil || at < handed+cutMargin {
+	// A run begun past the start of its buffer is written from there, which no client may have been yet.
+	if handed, _ := s.audience.handed(); r.next != nil || at < max(handed, r.from)+cutMargin {
 		return false
 	}
 	carried := *r
@@ -79,8 +83,13 @@ func (s *Stream) Began() time.Duration { return s.run.Load().began }
 
 // Restart serves sp, made from began, to every request from now on.
 func (s *Stream) Restart(began time.Duration, sp *storage.Spool) {
+	s.serve(run{spool: sp, began: began})
+}
+
+func (s *Stream) serve(next run) {
 	// The audience moves first, so a client of the run it leaves credits nothing of the next.
-	s.run.Store(&run{spool: sp, began: began, gen: s.audience.restart()})
+	next.gen = s.audience.restart()
+	s.run.Store(&next)
 }
 
 // Again serves the run there is once more where it began at at, false where the stream has to be made from there. It is for
@@ -90,7 +99,17 @@ func (s *Stream) Again(at time.Duration) bool {
 	if first, _ := r.spool.Retained(); len(s.o.TimeSeekHeaders) == 0 || r.began != at || r.next != nil || first != 0 {
 		return false
 	}
-	s.Restart(at, r.spool)
+	s.serve(run{spool: r.spool, began: at, from: r.from, tables: r.tables})
+	return true
+}
+
+// Replay serves the run there is from a keyframe of its buffer, for a device told of seeks in time as Again is.
+func (s *Stream) Replay(began time.Duration, sp *storage.Spool, offset int64, tables []byte) bool {
+	r := s.run.Load()
+	if len(s.o.TimeSeekHeaders) == 0 || r.spool != sp || r.next != nil || sp.Live() {
+		return false
+	}
+	s.serve(run{spool: sp, began: began, from: offset, tables: tables})
 	return true
 }
 

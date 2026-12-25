@@ -41,6 +41,8 @@ Devices (`services/apiserver/internal/device/`):
 - `execute/adjust.go`: such a renderer asking for a position the stream it has already begins at is served it again, without another read of the source.
 - `output/progressive/timeseek.go`: such a renderer is told which positions it may ask for, also when it asks before it plays.
 - `lend/device.go` and `cast/run.go`: such a renderer makes the viewer's seek itself, and is stopped before its stream is cut where it does not. Any other renderer is moved as before.
+- `execute/adjust.go` and `output/progressive`: a position such a renderer asks for is served from what the read already holds of it, where 20 s or more lie past it. A Samsung asks each time its viewer resumes.
+- `health/tracker.go`: a renderer that asked for the stream again is held for want of media only once 5 s have passed. Upstream waits for one reading.
 - `dlna/session.go`: a receiver that refuses Pause with 701 twice while it plays on is held as one without a pause.
 - `dlna/protocolinfo.go`: sound-only renderers, and the renderer's own format list in the debug log.
 - `chromecast/playback.go`: the commands the receiver says it supports.

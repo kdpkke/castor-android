@@ -55,7 +55,7 @@ type Vitals struct {
 	handed     int64
 	sinceFetch time.Duration
 
-	// restarted is the first reading after the device asked for the stream from elsewhere, when its new read has made nothing to judge it by.
+	// restarted is a device that asked for the stream from elsewhere within restartGrace, when its new read has had no time to get ahead of it.
 	restarted bool
 
 	// weight is the bytes one second of this delivery has weighed lately; zero while unmeasured.
@@ -254,6 +254,10 @@ const (
 	// lowWater is the media left to a device under which the watch holds it; highWater is where it lets it go again.
 	lowWater  = 5 * time.Second
 	highWater = 20 * time.Second
+
+	// restartGrace is how long a read made for a device that asked for it has to get lowWater ahead before the watch holds
+	// the device: a burst takes two or three seconds, and a hold before then stops a viewer who has just pressed Play.
+	restartGrace = 5 * time.Second
 
 	// intakeSpan is how far back the rate a device takes the cast at is measured, long enough to ride out reads in bursts.
 	intakeSpan = 20 * time.Second

@@ -82,6 +82,9 @@ type Seekable interface {
 	Restart(began time.Duration, sp *storage.Spool)
 	// Again serves the stream there is once more to a device that asked for where it begins, false where it has to be made.
 	Again(at time.Duration) bool
+	// Replay serves the stream there is from byte offset of sp, a keyframe at began that a reader needs tables for, false
+	// where the stream is not served from sp or has to be made from there.
+	Replay(began time.Duration, sp *storage.Spool, offset int64, tables []byte) bool
 }
 
 // Adapter accepts complete transport envelopes. An unsupported caption request

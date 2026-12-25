@@ -136,9 +136,26 @@ func TestASamsungOpeningTheStreamAtItsStartWaitsForNoOtherRead(t *testing.T) {
 	for len(d.handed.Asked) > 0 {
 		<-d.handed.Asked
 	}
-	resp, body := fetchFrom(t, ctx, p.target.String(), "npt=30-", 64<<10)
-	if a.made != 1 || len(d.handed.Asked) != 1 {
-		t.Errorf("a seek to 0:30 made %d reads and was heard %d times, want one and one", a.made, len(d.handed.Asked))
+	// What the read holds is served from there, as a stream that begins at a keyframe.
+	_, ffprobePath := requireFFmpegTools(t)
+	resp, body := fetchFrom(t, ctx, p.target.String(), "npt=30.2-", 200<<10)
+	if a.made != 0 || len(d.handed.Asked) != 1 {
+		t.Errorf("a seek to what the read holds made %d reads and was heard %d times, want none and one", a.made, len(d.handed.Asked))
+	}
+	if answer := resp.Header.Get("TimeSeekRange.dlna.org"); answer != "npt=30.000-60.000/60.000" {
+		t.Errorf("a seek to 0:30.2 is answered %q, want the keyframe at 0:30", answer)
+	}
+	if at := firstPicture(t, ffprobePath, body) - firstPicture(t, ffprobePath, head); at < 29.9 || at > 30.1 {
+		t.Errorf("the first picture served is %.2fs into the source, want the one at 30s", at)
+	}
+	if handed, _ := a.audience.Handed(); handed < 9<<20 {
+		t.Errorf("the device is counted %d bytes, want those of the read's buffer up to where it got", handed)
+	}
+	// A read still under way that holds little past a position is begun again there, which gets ahead at once.
+	a.reader.err = errors.New("under way")
+	resp, body = fetchFrom(t, ctx, p.target.String(), "npt=45-", 64<<10)
+	if a.made != 1 {
+		t.Errorf("a seek to 0:45, 15s short of what the read holds, made %d reads, want one", a.made)
 	}
 	// Held just after the seek, it asks on resuming for the instant it was held at.
 	held := fmt.Sprintf("npt=%.3f-", a.stream.(output.Output).Audience().Began().Seconds()+0.022)
@@ -146,8 +163,8 @@ func TestASamsungOpeningTheStreamAtItsStartWaitsForNoOtherRead(t *testing.T) {
 	if a.made != 1 || !bytes.Equal(same, body) || again.Header.Get("TimeSeekRange.dlna.org") != resp.Header.Get("TimeSeekRange.dlna.org") {
 		t.Errorf("asked for %s it made %d reads and answered %q, want the stream it was served", held, a.made, again.Header.Get("TimeSeekRange.dlna.org"))
 	}
-	if fetchFrom(t, ctx, p.target.String(), "npt=45-", 64<<10); a.made != 2 {
-		t.Errorf("a seek to 0:45 made %d reads in all, want another", a.made)
+	if fetchFrom(t, ctx, p.target.String(), "npt=20-", 64<<10); a.made != 2 {
+		t.Errorf("a seek to before what the read holds made %d reads in all, want another", a.made)
 	}
 }
 

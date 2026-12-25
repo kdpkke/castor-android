@@ -220,9 +220,9 @@ func (a *adjustable) Seek(ctx context.Context, at time.Duration) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if a.stream.Again(a.keyframe(at)) {
+	if began, ok := a.replay(at); ok {
 		signal(a.sought)
-		slog.InfoContext(ctx, "the device is served the stream once more from where it began", "asked", at)
+		slog.InfoContext(ctx, "the device is served the stream once more from what the read holds", "asked", at, "at", began.Round(time.Millisecond))
 		return nil
 	}
 	if err := a.workdir(); err != nil {
@@ -293,21 +293,34 @@ func (a *adjustable) Seek(ctx context.Context, at time.Duration) (err error) {
 	return nil
 }
 
-// keyframe is where a stream made from at begins, by what the read serving the device holds, or at where that read does
-// not reach it. A Samsung castor paused just after a seek asks on resuming for the instant it was held at, which the
-// stream it is served already begins on: read again from the source, it is held again for want of media to play.
-func (a *adjustable) keyframe(at time.Duration) time.Duration {
+// replayReserve is the media a read must hold past a position to serve the stream from there: what the watch has a device
+// wait for once it held it. A read begun there makes that at once, where one long under way makes a second of media a second.
+const replayReserve = 20 * time.Second
+
+// replay serves the stream from at once more out of what the read serving the device holds, false where it has to be
+// made from there. A Samsung asks for the instant it was held at each time it resumes, which the source need not be
+// read again for: the viewer would wait for that read, and see the device held for want of media to play.
+func (a *adjustable) replay(at time.Duration) (time.Duration, bool) {
+	read := a.reader.tail()
 	origin, ok := a.reader.index.First()
-	index := a.reader.tail().index
-	if !ok || index == nil {
-		return at
+	if !ok || read.index == nil {
+		return at, a.stream.Again(at)
 	}
-	first, ok := index.First()
-	cut, held := index.Before(origin + at)
-	if !ok || !held || origin+at > first+index.Extent() {
-		return at
+	first, begun := read.index.First()
+	cut, ok := read.index.Before(origin + at)
+	beyond := first + read.index.Extent() - (origin + at)
+	if !begun || !ok || beyond < 0 {
+		return at, a.stream.Again(at)
 	}
-	return max(0, cut.PTS-origin)
+	began := max(0, cut.PTS-origin)
+	if a.stream.Again(began) {
+		return began, true
+	}
+	// The bytes of an encoder's stream are not the read's.
+	if chain, _ := a.chain(); chain != nil || beyond < replayReserve && !read.completed() {
+		return began, false
+	}
+	return began, a.stream.Replay(began, read.spool, cut.Offset, cut.Tables)
 }
 
 // signal has whoever listens on heard, a channel of one, hear of it, once however often it is said before.
