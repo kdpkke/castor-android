@@ -182,12 +182,13 @@ class BrowserPresentationTest {
         }
         return shown
       }
-      fun tapPage(cssX: Float, cssY: Float) {
-        val location = IntArray(2)
-        compose.runOnIdle { browser.view.getLocationOnScreen(location) }
-        val scale = state.get().getDouble("scale").toFloat()
-        browserTouchGesture(location[0] + cssX * scale, location[1] + cssY * scale)
-      }
+      suspend fun tapPage(cssX: Float, cssY: Float, reacted: () -> Boolean): Boolean =
+        browserTap(5_000, reacted) {
+          val location = IntArray(2)
+          compose.runOnIdle { browser.view.getLocationOnScreen(location) }
+          val scale = state.get().getDouble("scale").toFloat()
+          location[0] + cssX * scale to location[1] + cssY * scale
+        }
       try {
         val attached = withTimeoutOrNull(10_000) {
           while (true) {
@@ -208,13 +209,11 @@ class BrowserPresentationTest {
         val dx = (70 * scale).toInt()
         val dy = (28 * scale).toInt()
         waitForBrowserPixel(browser, origin, dx, dy, Color.rgb(178, 223, 219)).recycle()
-        browserTouchGesture((origin[0] + dx).toFloat(), (origin[1] + dy).toFloat())
         val inputReady =
-          withTimeoutOrNull(10_000) {
-            // Android's insets and Gecko's asynchronous DOM report can arrive in either order.
-            while (!imeVisible() || !state.get().optBoolean("focused")) delay(100)
-            true
-          } == true
+          // Android's insets and Gecko's asynchronous DOM report can arrive in either order.
+          browserTap(10_000, { imeVisible() && state.get().optBoolean("focused") }) {
+            (origin[0] + dx).toFloat() to (origin[1] + dy).toFloat()
+          }
         java.io
           .File(context.getExternalFilesDir(null), "browser-keyboard-fixture.png")
           .outputStream()
@@ -274,23 +273,17 @@ class BrowserPresentationTest {
           } == true,
         )
         assertTrue("The button test must start with the real keyboard visible", imeVisible())
-        tapPage(70f, 80f)
+        val clickedOverKeyboard = tapPage(70f, 80f) { clicks.get() == 1 }
         assertTrue(
           "The webpage button must react while the keyboard is open; DOM=${state.get()} rect=${visible()}",
-          withTimeoutOrNull(5_000) {
-            while (clicks.get() != 1) delay(100)
-            true
-          } == true,
+          clickedOverKeyboard,
         )
         // The button may blur the input and start hiding the IME. Wait for a focused input
         // again before pressing Back so it always goes to the keyboard.
-        tapPage(70f, 28f)
+        val focusedAgain = tapPage(70f, 28f) { imeVisible() && state.get().optBoolean("focused") }
         assertTrue(
           "The input must have focus again before pressing Back; DOM=${state.get()}",
-          withTimeoutOrNull(5_000) {
-            while (!imeVisible() || !state.get().optBoolean("focused")) delay(100)
-            true
-          } == true,
+          focusedAgain,
         )
         assertTrue(
           instrumentation.uiAutomation.performGlobalAction(
@@ -305,13 +298,10 @@ class BrowserPresentationTest {
           } == true,
         )
         delay(400)
-        tapPage(70f, 80f)
+        val clickedAfterwards = tapPage(70f, 80f) { clicks.get() == 2 }
         assertTrue(
           "The webpage button must react after hiding the keyboard; DOM=${state.get()} rect=${visible()}",
-          withTimeoutOrNull(5_000) {
-            while (clicks.get() != 2) delay(100)
-            true
-          } == true,
+          clickedAfterwards,
         )
         compose
           .onNodeWithContentDescription(context.getString(com.muratoreware.castorandroid.R.string.close))
@@ -840,11 +830,32 @@ class BrowserPresentationTest {
   }
 }
 
-internal fun browserTouchGesture(x: Float, y: Float, dx: Float = 0f, dy: Float = 0f) {
+// Taps where at() says until the page has reacted. When the app is busy between the press and its release, Gecko
+// takes the tap for a long press, so only a tap delivered late is repeated: one in time must work.
+private suspend fun browserTap(
+  timeout: Long,
+  reacted: () -> Boolean,
+  at: () -> Pair<Float, Float>,
+): Boolean {
+  repeat(3) {
+    val (x, y) = at()
+    val inTime = browserTouchGesture(x, y) < 150
+    val done = withTimeoutOrNull(timeout) {
+      while (!reacted()) delay(100)
+      true
+    } == true
+    if (done || inTime) return done
+  }
+  return false
+}
+
+// Returns how many milliseconds passed until the app had handled the whole gesture.
+internal fun browserTouchGesture(x: Float, y: Float, dx: Float = 0f, dy: Float = 0f): Long {
   val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
   val began = android.os.SystemClock.uptimeMillis()
   val tap = dx == 0f && dy == 0f
   val steps = if (tap) listOf(0, 21) else (0..21).toList()
+  var took = 0L
   for (step in steps) {
     val pointer =
       MotionEvent.PointerProperties().apply {
@@ -882,9 +893,11 @@ internal fun browserTouchGesture(x: Float, y: Float, dx: Float = 0f, dy: Float =
     try {
       // Keep input timing independent of per-event delivery delays on a busy emulator.
       assertTrue(automation.injectInputEvent(event, step == steps.last()))
+      took = android.os.SystemClock.uptimeMillis() - began
     } finally {
       event.recycle()
     }
     android.os.SystemClock.sleep(if (tap) 40 else 16)
   }
+  return took
 }
