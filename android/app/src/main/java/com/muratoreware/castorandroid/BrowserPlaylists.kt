@@ -1,5 +1,6 @@
 package com.muratoreware.castorandroid
 
+import android.os.SystemClock
 import castor.scraping.v1.Scraping.ResolveRequest
 import castor.scraping.v1.Scraping.ResolveResponse
 import castor.v1.StreamOuterClass.Stream
@@ -27,6 +28,8 @@ internal class BrowserPlaylists(private val resolver: BrowserResolver) {
   private class Session(var candidate: StreamCandidate, val player: PlayerSource?) {
     val mutex = Mutex()
     var refused: Document? = null
+    // Renewals in a row the engine stopped waiting for before the page showed a video.
+    var abandoned = 0
     @Volatile var revoked = false
   }
 
@@ -81,6 +84,7 @@ internal class BrowserPlaylists(private val resolver: BrowserResolver) {
       var document = if (session.player != null) fromPlayer(session) else fetch(session.candidate)
       if (document.status == 401 || document.status == 403) {
         val old = URI(session.candidate.stream.url)
+        val asked = SystemClock.elapsedRealtime()
         val fresh =
           try {
             resolver.resolve(
@@ -88,6 +92,10 @@ internal class BrowserPlaylists(private val resolver: BrowserResolver) {
               interactive = false,
             )
           } catch (cancelled: CancellationException) {
+            // The page search outlasts the engine's wait, so without a limit the page would be
+            // reopened forever and the TV left on a frozen picture. A Stop comes sooner.
+            if (SystemClock.elapsedRealtime() - asked >= ABANDONED_AFTER) session.abandoned++
+            if (session.abandoned >= ABANDONED_LIMIT) session.refused = document
             throw cancelled
           } catch (_: Exception) {
             session.refused = document
@@ -107,6 +115,7 @@ internal class BrowserPlaylists(private val resolver: BrowserResolver) {
           return@withLock session.refused!!
         }
         session.candidate = matches.single()
+        session.abandoned = 0
         currentCoroutineContext().ensureActive()
         document = fetch(session.candidate)
         if (document.status == 401 || document.status == 403) session.refused = document
@@ -248,5 +257,7 @@ internal class BrowserPlaylists(private val resolver: BrowserResolver) {
 
   companion object {
     private const val DOCUMENT_LIMIT = 4 * 1024 * 1024
+    private const val ABANDONED_LIMIT = 2
+    private const val ABANDONED_AFTER = 10_000L
   }
 }

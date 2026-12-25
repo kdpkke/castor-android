@@ -226,6 +226,73 @@ class BrowserSessionTest {
     }
   }
 
+  // The engine waits less than a page search lasts, so it drops the request and asks again.
+  @Test
+  fun aRenewalTheEngineGaveUpOnTwiceIsRefusedButAStoppedOneIsNot() = runBlocking {
+    val resolver =
+      withContext(Dispatchers.Main) {
+        BrowserResolver(InstrumentationRegistry.getInstrumentation().targetContext)
+      }
+    val pages = AtomicInteger()
+    val denied = AtomicBoolean(true)
+    val origin = MockWebServer()
+    origin.dispatcher =
+      object : Dispatcher() {
+        override fun dispatch(request: RecordedRequest): MockResponse =
+          when {
+            request.path == "/watch" -> {
+              pages.incrementAndGet()
+              MockResponse()
+                .setHeader("Content-Type", "text/html")
+                .setBody("<script>fetch('/video.m3u8?ticket=fresh');</script>")
+            }
+            denied.get() || request.requestUrl!!.queryParameter("ticket") != "fresh" ->
+              MockResponse().setResponseCode(403)
+            else ->
+              MockResponse()
+                .setHeader("Content-Type", BrowserResolver.HLS)
+                .setBody("#EXTM3U\n#EXTINF:6,\nsegment.ts\n")
+          }
+      }
+    origin.start()
+    val playlists = BrowserPlaylists(resolver)
+    val base = "http://127.0.0.1:1"
+    try {
+      val retained =
+        playlists.retain(
+          ResolveResponse.newBuilder()
+            .addStreams(
+              StreamCandidate.newBuilder()
+                .setSourcePage(origin.url("/watch").toString())
+                .setStream(
+                  Stream.newBuilder()
+                    .setUrl(origin.url("/video.m3u8?ticket=old").toString())
+                    .setContentType(BrowserResolver.HLS)
+                )
+            )
+            .build(),
+          base,
+        )
+      val path = java.net.URI(retained.getStreams(0).stream.url).path
+      suspend fun read(patience: Long) =
+        withTimeoutOrNull(patience) { playlists.read(path, base) }
+
+      repeat(3) { assertNull("The page shows no video", read(2000)) }
+      denied.set(false)
+      assertEquals("Stops must not refuse the playlist", 200, read(15_000)?.status)
+
+      denied.set(true)
+      repeat(2) { assertNull("The page shows no video", read(11_000)) }
+      val searches = pages.get()
+      assertEquals(403, read(2000)?.status)
+      assertEquals("A refused playlist must not reopen its page", searches, pages.get())
+    } finally {
+      playlists.clear()
+      withContext(Dispatchers.Main) { resolver.close() }
+      origin.shutdown()
+    }
+  }
+
   @Test
   fun extensionlessChildPlaylistsStayManagedAndKeysStayMediaReferences() = runBlocking {
     val resolver =
