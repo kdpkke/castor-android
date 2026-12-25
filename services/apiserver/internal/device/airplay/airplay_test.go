@@ -80,7 +80,7 @@ func TestHLSIsQueuedAsStreamingAndTheRestAsAFile(t *testing.T) {
 	if asFile := queueItem("ID", playlist, true); asFile["mediaType"] != "file" || asFile["Start-Position"] == nil || asFile["timeToPausePlayback"] != nil {
 		t.Errorf("HLS item as a file = %v", asFile)
 	}
-	file := queueItem("ID", device.Playback{URL: u, Play: &mediav1.DeviceCommand_Play{Stream: &mediav1.DeviceCommand_Play_Progressive_{Progressive: &mediav1.DeviceCommand_Play_Progressive{Container: mediav1.Container_CONTAINER_MP4}}}}, false)
+	file := queueItem("ID", device.Playback{URL: u, Play: &mediav1.DeviceCommand_Play{Stream: &mediav1.DeviceCommand_Play_Progressive_{Progressive: &mediav1.DeviceCommand_Play_Progressive{Container: mediav1.DeviceCommand_Play_Progressive_CONTAINER_MP4}}}}, false)
 	if file["mediaType"] != "file" || file["Start-Position"] == nil || file["Content-Location"] != u.String() {
 		t.Errorf("MP4 item = %v", file)
 	}

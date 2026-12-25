@@ -10,21 +10,21 @@ import (
 	"testing/synctest"
 	"time"
 
-	"google.golang.org/protobuf/types/known/durationpb"
-
 	mediav1 "github.com/stupside/castor/gen/castor/media/v1"
 	castorv1 "github.com/stupside/castor/gen/castor/v1"
-	"github.com/stupside/castor/services/mediaserver/internal/cast/execute"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/health"
+	"github.com/stupside/castor/services/mediaserver/internal/cast/playback"
 	"github.com/stupside/castor/services/mediaserver/internal/media"
+	"google.golang.org/protobuf/types/known/durationpb"
 )
 
 // remote is a device that says it plays at, paused when its own remote paused it, and records every press it takes.
 type remote struct {
-	presses []string
-	plays   []*mediav1.DeviceCommand_Play
-	heads   []*castorv1.Playhead
-	paused  bool
+	presses     []string
+	plays       []*mediav1.DeviceCommand_Play
+	heads       []*castorv1.Playhead
+	paused      bool
+	refusePause bool
 	// late, where set, holds where the device says it plays until it is closed.
 	late chan struct{}
 	// pauseless answers Pause as a control the device does not have, as Gigaset's speakers answer UPnP 401.
@@ -53,19 +53,25 @@ func (r *remote) device(t *testing.T, at time.Duration) *Device {
 				r.plays = append(r.plays, op.Play)
 			case *mediav1.DeviceCommand_Call_Pause:
 				r.presses = append(r.presses, "pause")
-				if r.pauseless {
+				switch {
+				case r.pauseless:
 					answer.Answer = &mediav1.AnswerRequest_Error{Error: &mediav1.DeviceError{Error: &mediav1.DeviceError_Unsupported_{Unsupported: &mediav1.DeviceError_Unsupported{Cause: "UPnPError 401 Invalid Action"}}}}
+				case r.refusePause:
+					answer.Answer = &mediav1.AnswerRequest_Error{Error: &mediav1.DeviceError{Error: &mediav1.DeviceError_Message{Message: "busy"}}}
+				default:
+					r.paused = true
 				}
 			case *mediav1.DeviceCommand_Call_Stop:
 				r.presses = append(r.presses, "stop")
 			case *mediav1.DeviceCommand_Call_Resume:
+				r.paused = false
 				r.presses = append(r.presses, "resume")
 			case *mediav1.DeviceCommand_Call_Seek:
 				r.presses = append(r.presses, "seek "+call.GetSeek().GetPosition().AsDuration().String())
 			case *mediav1.DeviceCommand_Call_Position:
 				answer.Answer = &mediav1.AnswerRequest_Position_{Position: &mediav1.AnswerRequest_Position{At: durationpb.New(at), Paused: r.paused}}
-				if r.late != nil {
-					go func() { <-r.late; l.Answer(answer) }()
+				if late := r.late; late != nil {
+					go func() { <-late; l.Answer(answer) }()
 					continue
 				}
 			}
@@ -145,7 +151,7 @@ func TestTheDeviceIsWhereItSaidItPlaysOrWhereItIsMoved(t *testing.T) {
 		if at := d.Where(); at != time.Minute+30*time.Second {
 			t.Errorf("a device paused from its own remote is at %v, want where it said, 1m30s", at)
 		}
-		_ = d.Play(ctx, execute.Playback{URL: fromAMinuteIn.URL, Stream: fromAMinuteIn.Stream, Begins: 20 * time.Minute})
+		_ = d.Play(ctx, playback.Request{URL: fromAMinuteIn.URL, Stream: fromAMinuteIn.Stream, Begins: 20 * time.Minute})
 		if at := d.Where(); at != 20*time.Minute {
 			t.Errorf("a device handed a stream from 20m, as recovery hands the next link, is at %v before it says where it plays", at)
 		}
@@ -160,7 +166,7 @@ func TestTheDeviceIsWhereItSaidItPlaysOrWhereItIsMoved(t *testing.T) {
 }
 
 // fromAMinuteIn is ninety minutes of the media handed from a minute in.
-var fromAMinuteIn = execute.Playback{URL: &url.URL{Scheme: "http", Host: "castor"}, Stream: execute.Source{Runtime: 90 * time.Minute}, Begins: time.Minute}
+var fromAMinuteIn = playback.Request{URL: &url.URL{Scheme: "http", Host: "castor"}, Stream: playback.Source{Timeline: playback.Finite(90 * time.Minute)}, Begins: time.Minute}
 
 func TestTheDevicePlaysOnlyOnceNeitherTheViewerNorCastorHoldsIt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -300,10 +306,10 @@ func TestAPlaylistTellsTheDeviceWhatItIsCutInto(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := &remote{}
 		d := r.device(t, 0)
-		if err := d.Play(t.Context(), execute.Playback{URL: &url.URL{Scheme: "http", Host: "castor"}, Stream: execute.Playlist{Segments: media.MP4}}); err != nil {
+		if err := d.Play(t.Context(), playback.Request{URL: &url.URL{Scheme: "http", Host: "castor"}, Stream: playback.Playlist{Segments: media.MP4}}); err != nil {
 			t.Fatal(err)
 		}
-		if got := r.plays[0].GetPlaylist().GetSegments(); got != mediav1.Container_CONTAINER_MP4 {
+		if got := r.plays[0].GetPlaylist().GetSegments(); got != mediav1.DeviceCommand_Play_Playlist_CONTAINER_MP4 {
 			t.Errorf("segments = %v, want MP4", got)
 		}
 	})
@@ -317,25 +323,25 @@ func TestAStreamTellsTheDeviceWhetherItEndsAndHowLong(t *testing.T) {
 	}
 	for _, tt := range []struct {
 		name   string
-		stream execute.Stream
+		stream playback.Stream
 		live   bool
 		length time.Duration
 	}{
-		{name: "a source of an hour", stream: execute.Source{Runtime: time.Hour}, length: time.Hour},
-		{name: "a live source", stream: execute.Source{Live: true}, live: true},
-		{name: "a source that declared none", stream: execute.Source{}},
-		{name: "a served stream of an hour", stream: execute.Served{Runtime: &execute.Runtime{Length: time.Hour}}, length: time.Hour},
-		{name: "a live served stream", stream: execute.Served{Live: true}, live: true},
-		{name: "a served stream that declared none", stream: execute.Served{}},
-		{name: "a playlist of an hour", stream: execute.Playlist{Runtime: time.Hour, Segments: media.MP4}, length: time.Hour},
-		{name: "a live playlist", stream: execute.Playlist{Live: true, Segments: media.MP4}, live: true},
-		{name: "a playlist that declared none", stream: execute.Playlist{Segments: media.MP4}},
+		{name: "a source of an hour", stream: playback.Source{Timeline: playback.Finite(time.Hour)}, length: time.Hour},
+		{name: "a live source", stream: playback.Source{Timeline: playback.Live()}, live: true},
+		{name: "a source that declared none", stream: playback.Source{}},
+		{name: "a served stream of an hour", stream: playback.Served{Timeline: playback.Finite(time.Hour)}, length: time.Hour},
+		{name: "a live served stream", stream: playback.Served{Timeline: playback.Live()}, live: true},
+		{name: "a served stream that declared none", stream: playback.Served{}},
+		{name: "a playlist of an hour", stream: playback.Playlist{Timeline: playback.Finite(time.Hour), Segments: media.MP4}, length: time.Hour},
+		{name: "a live playlist", stream: playback.Playlist{Timeline: playback.Live(), Segments: media.MP4}, live: true},
+		{name: "a playlist that declared none", stream: playback.Playlist{Segments: media.MP4}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				r := &remote{}
 				d := r.device(t, 0)
-				if err := d.Play(t.Context(), execute.Playback{URL: &url.URL{Scheme: "http", Host: "castor"}, Stream: tt.stream}); err != nil {
+				if err := d.Play(t.Context(), playback.Request{URL: &url.URL{Scheme: "http", Host: "castor"}, Stream: tt.stream}); err != nil {
 					t.Fatal(err)
 				}
 				if live, length := told(r.plays[0]); live != tt.live || length != tt.length {
@@ -534,17 +540,17 @@ func TestCastorsHoldOverARemotePauseIsPressedOnceTheRemotePlaysOn(t *testing.T) 
 func TestAPlaylistTellsTheDeviceWhenItListsItsOwnCaptions(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
-		playlist execute.Playlist
+		playlist playback.Playlist
 		want     bool
 	}{
-		{"a playlist that lists the generated captions", execute.Playlist{Segments: media.MP4, EmbeddedCaptions: true}, true},
-		{"a playlist that lists none", execute.Playlist{Segments: media.MP4}, false},
+		{"a playlist that lists the generated captions", playback.Playlist{Segments: media.MP4, EmbeddedCaptions: true}, true},
+		{"a playlist that lists none", playback.Playlist{Segments: media.MP4}, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				r := &remote{}
 				d := r.device(t, 0)
-				if err := d.Play(t.Context(), execute.Playback{URL: &url.URL{Scheme: "http", Host: "castor"}, Stream: tt.playlist}); err != nil {
+				if err := d.Play(t.Context(), playback.Request{URL: &url.URL{Scheme: "http", Host: "castor"}, Stream: tt.playlist}); err != nil {
 					t.Fatal(err)
 				}
 				if got := r.plays[0].GetPlaylist().GetEmbeddedCaptions() != nil; got != tt.want {
@@ -615,13 +621,104 @@ func TestTheDeviceSeeksWithinTheOriginalFileItPlaysAndNothingElse(t *testing.T) 
 				t.Errorf("a seek to %v = %v, want ErrNotNative", at, err)
 			}
 		}
-		served := execute.Playback{URL: fromAMinuteIn.URL, Stream: execute.Served{ContentType: media.MPEGTS, Runtime: &execute.Runtime{Length: time.Hour, TimeSeek: true}}}
+		served := playback.Request{URL: fromAMinuteIn.URL, Stream: playback.Progressive(media.MPEGTS, playback.Finite(time.Hour), true)}
 		_ = d.Play(ctx, served)
 		if err := d.Seek(ctx, 10*time.Minute); !errors.Is(err, ErrNotNative) {
 			t.Errorf("a seek in a stream castor makes = %v, want ErrNotNative", err)
 		}
 		if want := []string{"play", "seek 30m0s", "play"}; !slices.Equal(r.presses, want) {
 			t.Errorf("the device was pressed %v, want %v: only the original file is sought by the device, from its own start", r.presses, want)
+		}
+	})
+}
+
+func TestPlayRejectsUnsupportedStreamBeforeCallingDevice(t *testing.T) {
+	var d Device
+	for _, s := range []playback.Stream{nil, (*playback.Served)(nil), &playback.Served{ContentType: media.MP4}} {
+		if err := d.Play(t.Context(), playback.Request{URL: fromAMinuteIn.URL, Stream: s}); err == nil {
+			t.Errorf("accepted stream %T", s)
+		}
+	}
+}
+
+func TestViewerCanPauseAgainAfterRemoteResume(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := &remote{}
+		d := r.device(t, 30*time.Second)
+		ctx := t.Context()
+		if err := d.Play(ctx, fromAMinuteIn); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Hold(ctx, Viewer, true); err != nil {
+			t.Fatal(err)
+		}
+		if _, paused, ok := d.Position(ctx); !ok || !paused {
+			t.Fatal("pause unconfirmed")
+		}
+		r.paused = false
+		if _, paused, ok := d.Position(ctx); !ok || paused {
+			t.Fatal("resume unconfirmed")
+		}
+		if r.heads[len(r.heads)-1].GetPaused() {
+			t.Error("published a pause after the receiver resumed")
+		}
+		if err := d.Hold(ctx, Viewer, true); err != nil {
+			t.Fatal(err)
+		}
+		if want := []string{"play", "pause", "pause"}; !slices.Equal(r.presses, want) {
+			t.Errorf("presses %v, want %v", r.presses, want)
+		}
+	})
+}
+
+func TestLatePositionCannotRestoreAnOldPause(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		late := make(chan struct{})
+		r := &remote{paused: true, late: late}
+		d := r.device(t, 30*time.Second)
+		ctx := t.Context()
+		if err := d.Play(ctx, fromAMinuteIn); err != nil {
+			t.Fatal(err)
+		}
+		first := make(chan bool, 1)
+		go func() { _, _, ok := d.Position(ctx); first <- ok }()
+		synctest.Wait()
+		r.late = nil
+		r.paused = false
+		if _, paused, ok := d.Position(ctx); !ok || paused {
+			t.Fatal("new position missing")
+		}
+		close(late)
+		if <-first || len(r.heads) != 1 {
+			t.Errorf("accepted a stale position, published %v", r.heads)
+		}
+	})
+}
+
+func TestBufferingHoldSurvivesARefusedPauseAfterRemoteResume(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := &remote{paused: true}
+		d := r.device(t, 0)
+		ctx := t.Context()
+		if err := d.Play(ctx, fromAMinuteIn); err != nil {
+			t.Fatal(err)
+		}
+		d.Position(ctx)
+		if err := d.Pause(ctx); err != nil {
+			t.Fatal(err)
+		}
+		r.paused = false
+		r.refusePause = true
+		d.Position(ctx)
+		r.refusePause = false
+		if _, paused, ok := d.Position(ctx); !ok || !paused {
+			t.Fatalf("buffering hold lost, presses %v", r.presses)
+		}
+		if err := d.Resume(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if want := []string{"play", "pause", "pause", "resume"}; !slices.Equal(r.presses, want) {
+			t.Errorf("presses %v, want %v", r.presses, want)
 		}
 	})
 }

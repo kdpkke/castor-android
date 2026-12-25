@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stupside/castor/services/mediaserver/internal/cast/playback"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/recovery"
 	"github.com/stupside/castor/services/mediaserver/internal/media"
 	"github.com/stupside/castor/services/mediaserver/internal/source"
@@ -22,7 +23,7 @@ import (
 type movedDevice struct {
 	caps   media.Capabilities
 	mu     sync.Mutex
-	handed []Playback
+	handed []playback.Request
 	// fetched is the first bytes of each stream handed, as the device took them.
 	fetched [][]byte
 	more    chan struct{}
@@ -36,7 +37,7 @@ type movedDevice struct {
 
 const inTheMoved = 3 * time.Second
 
-func (d *movedDevice) Play(ctx context.Context, p Playback) error {
+func (d *movedDevice) Play(ctx context.Context, p playback.Request) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.URL.String(), nil)
 	if err != nil {
 		return err
@@ -143,7 +144,7 @@ func castMovable(t *testing.T, caps media.Capabilities, native bool, codec ...st
 }
 
 // handed waits for the device to be handed its n-th stream.
-func (c *movableCast) handed(t *testing.T, n int) Playback {
+func (c *movableCast) handed(t *testing.T, n int) playback.Request {
 	t.Helper()
 	select {
 	case <-c.dev.more:
@@ -190,8 +191,8 @@ func TestASpeakerMovedWithinWhatItsReadHoldsIsHandedTheStreamFromThere(t *testin
 	if moved.URL.Path != first.URL.Path || moved.URL.Query().Get("moved") != "1" {
 		t.Errorf("the moved stream is at %s, want the first's path %s told apart by its query", moved.URL, first.URL.Path)
 	}
-	served, ok := moved.Stream.(Served)
-	if !ok || served.Runtime == nil || first.Stream.Length() != 150*time.Second || served.Runtime.Length != first.Stream.Length()-moved.Begins {
+	served, ok := moved.Stream.(playback.Served)
+	if !ok || first.Stream.Length() != 150*time.Second || served.Length() != first.Stream.Length()-moved.Begins {
 		t.Errorf("the moved stream is %#v, want a served one that runs from where it begins to the media's end", moved.Stream)
 	}
 	c.dev.mu.Lock()

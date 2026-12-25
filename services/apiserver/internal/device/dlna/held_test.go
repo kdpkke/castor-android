@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -57,11 +58,12 @@ func TestAPlayHeldByAPromptIsWaitedOut(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				started, plays := time.Now(), 0
+				started := time.Now()
+				var plays atomic.Int32
 				s := renderer(func(action string) string {
 					switch action {
 					case "Play":
-						plays++
+						plays.Add(1)
 						time.Sleep(tt.answers)
 					case "GetTransportInfo":
 						state := "STOPPED"
@@ -83,8 +85,8 @@ func TestAPlayHeldByAPromptIsWaitedOut(t *testing.T) {
 				if (err == nil) != tt.want {
 					t.Fatalf("Play() = %v after %v, want success %v", err, took, tt.want)
 				}
-				if plays != 1 {
-					t.Errorf("sent Play %d times, want once", plays)
+				if n := plays.Load(); n != 1 {
+					t.Errorf("sent Play %d times, want once", n)
 				}
 				if tt.want && took != tt.took || took > heldPlayPatience+2*actionTimeout {
 					t.Errorf("Play took %v, want %v", took, tt.took)

@@ -11,12 +11,13 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stupside/castor/services/mediaserver/internal/cast/encoding"
+	"github.com/stupside/castor/services/mediaserver/internal/cast/output/storage"
+	"github.com/stupside/castor/services/mediaserver/internal/cast/playback"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/recovery"
 	"github.com/stupside/castor/services/mediaserver/internal/media"
 	"github.com/stupside/castor/services/mediaserver/internal/source"
@@ -32,7 +33,7 @@ func seekable(t *testing.T, caps media.Capabilities) (presentation, context.Cont
 	ctx, cancel := context.WithTimeout(t.Context(), castTimeout)
 	t.Cleanup(cancel)
 	s := testPreparation(ctx, c, recovery.Attempt{Try: 1, Program: program, Origin: source.Origin{Duration: time.Minute}, Fetch: sourceFetchPlan(t, program, testReadDeadline)})
-	t.Cleanup(func() { _ = s.releases.release() })
+	t.Cleanup(func() { _ = s.scope.Release() })
 	p, err := s.preparePresentation()
 	if err != nil {
 		t.Fatalf("preparing: %v", err)
@@ -84,7 +85,7 @@ func TestASeekServesTheStreamFromWhereTheDeviceAsked(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			_, ffprobePath := requireFFmpegTools(t)
 			p, ctx := seekable(t, caps)
-			if served, _ := p.stream().(Served); served.Runtime == nil || !served.Runtime.TimeSeek {
+			if served, ok := p.stream().(playback.Served); !ok || !served.TimeSeek() {
 				t.Fatalf("a cast with a runtime is played as %+v, want a stream served from any time", p.stream())
 			}
 			_, head := fetchFrom(t, ctx, p.target.String(), "", 200<<10)
@@ -103,7 +104,7 @@ func TestASeekServesTheStreamFromWhereTheDeviceAsked(t *testing.T) {
 
 func TestACastWithoutADeclaredRuntimeIsServedFromItsStartOnly(t *testing.T) {
 	p, ctx := prepared(t, dlnaLike())
-	if served, _ := p.stream().(Served); served.Runtime != nil {
+	if served, ok := p.stream().(playback.Served); !ok || served.Length() != 0 || served.TimeSeek() {
 		t.Errorf("a cast with no runtime is played as %+v, want a stream served from its start only", p.stream())
 	}
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, p.target.String(), nil)
@@ -118,57 +119,64 @@ func TestACastWithoutADeclaredRuntimeIsServedFromItsStartOnly(t *testing.T) {
 	}
 }
 
-// unfollowing republishes nothing, and counts the timelines given back: in all, and for each read in the order it began.
-type unfollowing struct {
-	given atomic.Int32
-	mu    sync.Mutex
-	each  []int
+// A read releases its timeline at EOF. Both reads can finish before the
+// test observes the first release, so count them separately.
+type timelineReleases struct {
+	published atomic.Int32
+	released  [2]atomic.Int32
 }
 
-func (u *unfollowing) Republish(_ context.Context, program media.Program) (media.Program, func() error, error) {
-	u.mu.Lock()
-	read := len(u.each)
-	u.each = append(u.each, 0)
-	u.mu.Unlock()
+func (r *timelineReleases) Republish(_ context.Context, program media.Program) (media.Program, func() error, error) {
+	i := int(r.published.Add(1)) - 1
+	if i >= len(r.released) {
+		return program, nil, errors.New("unexpected third timeline")
+	}
+
 	return program, func() error {
-		u.given.Add(1)
-		u.mu.Lock()
-		u.each[read]++
-		u.mu.Unlock()
+		r.released[i].Add(1)
 		return nil
 	}, nil
 }
 
-// givenBy is how many times the read that republished nth here, from 0, gave its timeline back.
-func (u *unfollowing) givenBy(read int) int {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if read >= len(u.each) {
-		return 0
-	}
-	return u.each[read]
+// Register before the cast so the final counts include teardown.
+func trackTwoTimelines(t *testing.T) *timelineReleases {
+	r := &timelineReleases{}
+	t.Cleanup(func() {
+		if t.Skipped() {
+			return
+		}
+		for i := range r.released {
+			if got := r.released[i].Load(); got != 1 {
+				t.Errorf("timeline %d released %d times, want once", i+1, got)
+			}
+		}
+	})
+	return r
 }
 
 func TestASeekReleasesWhatTheSeekBeforeItStarted(t *testing.T) {
+	timelines := trackTwoTimelines(t)
 	p, ctx := seekable(t, dlnaLike())
-	a := p.delivery.rate.(*adjustable)
-	timelines := &unfollowing{}
+	a := p.local().rate.(*adjustable)
 	a.s.Timelines = timelines
+
 	fetchFrom(t, ctx, p.target.String(), "npt=20-", 64<<10)
 	first := filepath.Join(a.dir, "seek-1"+encoding.SpoolFormat.Extension)
 	if _, err := os.Stat(first); err != nil {
 		t.Fatalf("the first seek's read: %v", err)
 	}
+
 	fetchFrom(t, ctx, p.target.String(), "npt=40-", 64<<10)
-	// The second seek's read ends too once it has the whole short source, and gives its own timeline back: only the
-	// first seek's read, the first to republish here, is counted.
+	if a.reader.continuedBy.Load().next != a.reader.tail() {
+		t.Fatal("the reader retained the previous seek")
+	}
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
 		_, err := os.Stat(first)
-		if errors.Is(err, fs.ErrNotExist) && timelines.givenBy(0) == 1 {
+		if errors.Is(err, fs.ErrNotExist) && timelines.released[0].Load() == 1 {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("after another seek took its place, the first seek's read is held (%v) or its timeline was given back %d times, want once", err, timelines.givenBy(0))
+			t.Fatalf("first seek after replacement: stat = %v, timeline released %d times", err, timelines.released[0].Load())
 		}
 	}
 }
@@ -177,10 +185,64 @@ func TestASeekTheDeviceGaveUpOnChangesNothing(t *testing.T) {
 	p, _ := seekable(t, dlnaLike())
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := p.delivery.rate.(*adjustable).Seek(ctx, 30*time.Second); err == nil {
+	if err := p.local().rate.(*adjustable).Seek(ctx, 30*time.Second); err == nil {
 		t.Fatal("a seek the device gave up on was made")
 	}
-	if began := p.delivery.sink.Audience().Began(); began != 0 {
+	if began := p.local().sink.Audience().Began(); began != 0 {
 		t.Errorf("the stream began again at %v for a seek the device gave up on", began)
+	}
+}
+
+type refusingContinuation struct {
+	served
+	paths []string
+}
+
+func (r *refusingContinuation) Continue(_ int64, next *storage.Spool) bool {
+	r.paths = append(r.paths, next.Path())
+	return false
+}
+
+func TestRefusedContinuationsReleaseTheirSpoolsWhileTheStreamKeepsPlaying(t *testing.T) {
+	p, ctx := prepared(t, dlnaLike())
+	a := p.local().rate.(*adjustable)
+	refused := &refusingContinuation{served: a.stream}
+	a.stream = refused
+	if _, err := a.Switch(ctx, 1_200_000); !errors.Is(err, errCutMissed) {
+		t.Fatalf("switch: %v, want missed cut", err)
+	}
+	if len(refused.paths) == 0 {
+		t.Fatal("no continuation was attempted")
+	}
+	for _, path := range refused.paths {
+		if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("refused spool %s remains open: %v", path, err)
+		}
+	}
+}
+
+type cancellingTimeline struct {
+	cancel  context.CancelFunc
+	failure error
+}
+
+func (c cancellingTimeline) Republish(_ context.Context, program media.Program) (media.Program, func() error, error) {
+	c.cancel()
+	return program, func() error { return c.failure }, nil
+}
+
+func TestCancelledSeekPreservesIndependentCleanupFailure(t *testing.T) {
+	p, ctx := seekable(t, dlnaLike())
+	a := p.local().rate.(*adjustable)
+	request, cancel := context.WithCancel(ctx)
+	defer cancel()
+	failure := errors.New("failed to release the seek's timeline")
+	a.s.Timelines = cancellingTimeline{cancel: cancel, failure: failure}
+	err := a.Seek(request, 30*time.Second)
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, failure) {
+		t.Fatalf("seek returned %v, want cancellation and the cleanup error", err)
+	}
+	if a.run != nil {
+		t.Error("cancelled seek replaced the playing stream")
 	}
 }

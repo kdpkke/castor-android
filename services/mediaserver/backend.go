@@ -17,6 +17,7 @@ import (
 	"github.com/stupside/castor/services/mediaserver/internal/cast/output"
 	hlsoutput "github.com/stupside/castor/services/mediaserver/internal/cast/output/hls"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/output/progressive"
+	"github.com/stupside/castor/services/mediaserver/internal/cast/playback"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/recovery"
 	"github.com/stupside/castor/services/mediaserver/internal/encoder"
 	"github.com/stupside/castor/services/mediaserver/internal/encoder/amf"
@@ -61,16 +62,13 @@ func (c *Config) backend() func(*mediav1.PlaybackSettings) cast.Caster {
 		declared = append(declared, encoder.Encoder(d))
 	}
 	families := append(slices.Clone(hardwareFamilies), software.Family{Preset: tools.SoftwarePreset})
-	// Android extension: a hardware encode that crashed or hung keeps hardware video out of later casts.
-	retirement := &execute.Retirement{}
 	machinery := execute.Machinery{
 		Outputs:    output.Factory{progressive.Adapter{}, hlsoutput.Adapter{}},
 		FFmpegPath: ffmpegBinary,
 		Binary:     ffmpeg.Inspect(ffmpegBinary),
-		Encoders:   retirement.Encoders(encoder.Best(ffmpegBinary, declared, families...)),
+		Encoders:   encoder.NewPool(ffmpegBinary, declared, families...),
 		Probes:     probe.FFprobe(ffprobeBinary),
 		InputArgs:  formats.InputArgs,
-		Retire:     retirement.Retire,
 		// Android extension: a DLNA stream goes on in software when its hardware encoder fails.
 		CarryOn: true,
 	}
@@ -79,10 +77,7 @@ func (c *Config) backend() func(*mediav1.PlaybackSettings) cast.Caster {
 		playback := machinery
 		if asked.GetSoftwareVideo() {
 			// Android extension: a live cast restarted after its receiver stalled encodes its picture without hardware.
-			encoders := machinery.Encoders
-			playback.Encoders = func(ctx context.Context, c media.Codec, _ bool) (encoder.Encoder, bool) {
-				return encoders(ctx, c, true)
-			}
+			playback.Encoders = inSoftware{machinery.Encoders}
 		}
 		client := web.New(fetchTimeout)
 		timelines := follow.New(client, formats, follow.Repackager(ffmpegBinary))
@@ -92,7 +87,6 @@ func (c *Config) backend() func(*mediav1.PlaybackSettings) cast.Caster {
 				return (candidateProbe{stream: s, client: client, resolver: resolver, timelines: timelines, binary: machinery.Probes}).Inspect(ctx)
 			}),
 			machinery:     playback,
-			retirement:    retirement,
 			client:        client,
 			resolver:      resolver,
 			timelines:     timelines,
@@ -153,7 +147,6 @@ func (k caster) captions(selection *castorv1.SubtitleSelection) *execute.Caption
 type caster struct {
 	*rank.Ranker
 	machinery     execute.Machinery
-	retirement    *execute.Retirement
 	client        source.Client
 	resolver      *source.Resolver
 	timelines     execute.Timelines
@@ -182,7 +175,7 @@ func announce(s *source.Stream) *source.Stream {
 	return &announced
 }
 
-func (k caster) Play(ctx context.Context, device execute.Device, publisher output.Publisher, streams []*source.Stream, start time.Duration, turns cast.Turns, seeks <-chan recovery.Seek) error {
+func (k caster) Play(ctx context.Context, device playback.Device, publisher output.Publisher, streams []*source.Stream, start time.Duration, turns recovery.Turns, seeks <-chan recovery.Seek) error {
 	maxBitrate := media.Bitrate(k.asked.GetMaxBitrate().GetBitsPerSecond())
 	run := execute.Cast{
 		Machinery:      k.machinery,
@@ -195,7 +188,7 @@ func (k caster) Play(ctx context.Context, device execute.Device, publisher outpu
 		PreserveSource: k.asked.GetPreserveSource(),
 		MaxBitrate:     maxBitrate,
 		Resolver:       k.resolver,
-		Delivering:     turns.Delivering,
+		Delivering:     delivering(turns),
 	}
 	// The ranked streams, head first; the rest are what recovery switches to.
 	return recovery.Cast(ctx, recovery.Intent{
@@ -207,7 +200,22 @@ func (k caster) Play(ctx context.Context, device execute.Device, publisher outpu
 		Start:          start,
 		Turns:          turns,
 		Seeks:          seeks,
-	}, k.retirement.Runner(run), k.resolver)
+	}, run, k.resolver)
+}
+
+// inSoftware picks software encoders alone (Android extension).
+type inSoftware struct{ execute.Encoders }
+
+func (e inSoftware) Best(ctx context.Context, codec media.Codec, _ bool) (encoder.Encoder, bool) {
+	return e.Encoders.Best(ctx, codec, true)
+}
+
+// delivering is what hears how much of the source each attempt hands its device, where turns does (Android extension).
+func delivering(turns recovery.Turns) func(media.Delivery) {
+	if hears, ok := turns.(interface{ Delivering(media.Delivery) }); ok {
+		return hears.Delivering
+	}
+	return nil
 }
 
 func resolverWithProbe(client source.Client, height media.HeightCap, languages []string, binary probe.FFprobe) *source.Resolver {

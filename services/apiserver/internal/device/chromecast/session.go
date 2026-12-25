@@ -61,7 +61,7 @@ func (s *session) play(ctx context.Context, playback device.Playback) error {
 		// A live stream has no end for the receiver to buffer toward or seek to.
 		load.Media.StreamType = streamLive
 	}
-	if playback.Play.GetPlaylist().GetSegments() == mediav1.Container_CONTAINER_MP4 {
+	if playback.Play.GetPlaylist().GetSegments() == mediav1.DeviceCommand_Play_Playlist_CONTAINER_MP4 {
 		// The receiver's HLS player takes segments for MPEG-TS unless told otherwise.
 		load.Media.HLSSegmentFormat, load.Media.HLSVideoSegmentFormat = "fmp4", "fmp4"
 	}

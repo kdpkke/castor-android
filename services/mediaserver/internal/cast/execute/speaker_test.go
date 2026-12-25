@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stupside/castor/services/mediaserver/internal/cast/playback"
 	"github.com/stupside/castor/services/mediaserver/internal/media"
 	"github.com/stupside/castor/services/mediaserver/internal/probe"
 	"github.com/stupside/castor/services/mediaserver/internal/source"
@@ -74,7 +75,7 @@ func castToASpeaker(t *testing.T, native bool) {
 	if err := castOnce(ctx, t, cast, stream); err != nil {
 		t.Fatalf("casting a rotated video to a speaker: %v", err)
 	}
-	if served, ok := dev.handed.Stream.(Served); !ok || served.ContentType != media.ADTS {
+	if served, ok := dev.handed.Stream.(playback.Served); !ok || served.ContentType != media.ADTS {
 		t.Errorf("the speaker was handed %#v, want a served ADTS stream", dev.handed.Stream)
 	}
 	got := filepath.Join(t.TempDir(), "served.aac")
@@ -98,7 +99,7 @@ type signalling struct {
 	played chan struct{}
 }
 
-func (d *signalling) Play(ctx context.Context, p Playback) error {
+func (d *signalling) Play(ctx context.Context, p playback.Request) error {
 	d.once.Do(func() { close(d.played) })
 	return d.fakeDevice.Play(ctx, p)
 }

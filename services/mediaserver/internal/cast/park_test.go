@@ -14,7 +14,7 @@ import (
 	mediav1 "github.com/stupside/castor/gen/castor/media/v1"
 	castorv1 "github.com/stupside/castor/gen/castor/v1"
 	"github.com/stupside/castor/internal/latest"
-	"github.com/stupside/castor/services/mediaserver/internal/cast/execute"
+	"github.com/stupside/castor/services/mediaserver/internal/cast/playback"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/recovery"
 	"github.com/stupside/castor/services/mediaserver/internal/lend"
 	"github.com/stupside/castor/services/mediaserver/internal/media"
@@ -74,7 +74,7 @@ func TestAPauseTheDeviceCannotMakeStopsItWhereItPlaysAndResumesFromThere(t *test
 		}
 		ctx := t.Context()
 
-		_ = d.Play(ctx, execute.Playback{URL: &url.URL{Scheme: "http", Host: "castor"}, Stream: execute.Served{ContentType: media.MPEGTS, Runtime: &execute.Runtime{Length: time.Hour}}})
+		_ = d.Play(ctx, playback.Request{URL: &url.URL{Scheme: "http", Host: "castor"}, Stream: playback.Progressive(media.MPEGTS, playback.Finite(time.Hour), false)})
 		d.Position(ctx)
 		time.Sleep(2 * time.Second)
 		if err := c.hold(ctx, true); err != nil {
@@ -116,7 +116,7 @@ func TestAPauseTheDeviceCannotMakeStopsItWhereItPlaysAndResumesFromThere(t *test
 		if err := c.hold(ctx, false); err != nil {
 			t.Fatal(err)
 		}
-		_ = d.Play(ctx, execute.Playback{URL: &url.URL{Scheme: "http", Host: "castor"}, Stream: execute.Served{ContentType: media.MPEGTS, Runtime: &execute.Runtime{Length: time.Hour}}, Begins: 45 * time.Second})
+		_ = d.Play(ctx, playback.Request{URL: &url.URL{Scheme: "http", Host: "castor"}, Stream: playback.Progressive(media.MPEGTS, playback.Finite(time.Hour), false), Begins: 45 * time.Second})
 		d.Position(ctx)
 		if h := head(); h.GetResuming() || !h.GetPauseless() || h.GetPaused() {
 			t.Errorf("the playhead of the device that plays the resumed cast shows %v, want it playing, still with no pause of its own", h)

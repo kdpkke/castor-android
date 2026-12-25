@@ -11,9 +11,12 @@ import (
 	"os"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/stupside/castor/services/mediaserver/internal/cast/encoding"
+	"github.com/stupside/castor/services/mediaserver/internal/cast/playback"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/recovery"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/splice"
 	"github.com/stupside/castor/services/mediaserver/internal/media"
@@ -32,7 +35,7 @@ type recordingDevice struct {
 	read  chan struct{}
 }
 
-func (d *recordingDevice) Play(ctx context.Context, p Playback) error {
+func (d *recordingDevice) Play(ctx context.Context, p playback.Request) error {
 	req, err := http.NewRequestWithContext(context.WithoutCancel(ctx), http.MethodGet, p.URL.String(), nil)
 	if err != nil {
 		return err
@@ -99,7 +102,7 @@ func steps(times []time.Duration) (forward, back time.Duration) {
 
 // tsOpenings is the pictures and sounds that open in an MPEG-TS stream, in the order they come.
 func tsOpenings(ts []byte) (pictures, sounds []time.Duration) {
-	spoolFraming().Scanner().Scan(ts, func(e splice.Event) {
+	encoding.SpoolFormat.Cuts.Scanner().Scan(ts, func(e splice.Event) {
 		if e.Kind == splice.Sound {
 			sounds = append(sounds, e.PTS)
 		} else {
@@ -133,20 +136,31 @@ type carriedCast struct {
 	err      error
 }
 
+// untested offers hardware without testing it first, until it is retired.
+type untested struct {
+	Encoders
+	hardware encoder.Encoder
+	retired  atomic.Bool
+}
+
+func (u *untested) Best(ctx context.Context, codec media.Codec, soft bool) (encoder.Encoder, bool) {
+	if soft || codec != media.CodecH264 || u.retired.Load() {
+		return u.Encoders.Best(ctx, codec, true)
+	}
+	return u.hardware, true
+}
+
+func (u *untested) Retire(name string) bool {
+	return name == u.hardware.Name && u.retired.CompareAndSwap(false, true)
+}
+
 // castWith casts stream to dev with encoder offered as the hardware one until it is retired.
-func castWith(t *testing.T, dev Device, stream *source.Stream, hardware encoder.Encoder) carriedCast {
+func castWith(t *testing.T, dev playback.Device, stream *source.Stream, hardware encoder.Encoder) carriedCast {
 	t.Helper()
 	ffmpegPath, ffprobePath := requireFFmpegTools(t)
 	c := realCast(dev, ffmpegPath, ffprobePath)
-	inSoftware := encoder.Best(ffmpegPath, nil, software.Family{Preset: software.Veryfast})
-	var r Retirement
-	c.Encoders = r.Encoders(func(ctx context.Context, codec media.Codec, soft bool) (encoder.Encoder, bool) {
-		if soft || codec != media.CodecH264 {
-			return inSoftware(ctx, codec, true)
-		}
-		return hardware, true
-	})
-	c.Retire, c.CarryOn = r.Retire, true
+	pool := &untested{Encoders: encoder.NewPool(ffmpegPath, nil, software.Family{Preset: software.Veryfast}), hardware: hardware}
+	c.Encoders, c.CarryOn = pool, true
 	var mu sync.Mutex
 	var out carriedCast
 	run := runnerFunc(func(ctx context.Context, a recovery.Attempt) recovery.Outcome {
@@ -158,8 +172,8 @@ func castWith(t *testing.T, dev Device, stream *source.Stream, hardware encoder.
 	turns := &revisions{}
 	ctx, cancel := context.WithTimeout(t.Context(), castTimeout)
 	defer cancel()
-	out.err = recovery.Cast(ctx, recovery.Intent{Candidates: []*source.Stream{stream}, Deadline: testReadDeadline, Turns: turns}, r.Runner(run), linkOrigin{t})
-	out.actions, out.retired = turns.actions, r.retired.Load()
+	out.err = recovery.Cast(ctx, recovery.Intent{Candidates: []*source.Stream{stream}, Deadline: testReadDeadline, Turns: turns}, run, linkOrigin{t})
+	out.actions, out.retired = turns.actions, pool.retired.Load()
 	return out
 }
 
@@ -194,7 +208,7 @@ func TestAHardwareEncoderThatFailsInAChainIsCarriedOnInSoftwareInTheSameStream(t
 			if cast.retired != tt.retired {
 				t.Fatalf("hardware retired %t, want %t", cast.retired, tt.retired)
 			}
-			for at := 0; at+tsPacket <= len(dev.got); at += tsPacket {
+			for at := 0; at+188 <= len(dev.got); at += 188 {
 				if dev.got[at] != 0x47 {
 					t.Fatalf("the stream loses its packet alignment at byte %d", at)
 				}

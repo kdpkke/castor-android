@@ -13,10 +13,10 @@ import (
 
 	"github.com/stupside/castor/services/mediaserver/internal/cast/encoding"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/encoding/codec"
+	"github.com/stupside/castor/services/mediaserver/internal/cast/execute/production"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/health"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/output/storage"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/splice"
-	"github.com/stupside/castor/services/mediaserver/internal/cast/splice/mpegts"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/teardown"
 	"github.com/stupside/castor/services/mediaserver/internal/ffmpeg"
 	"github.com/stupside/castor/services/mediaserver/internal/media"
@@ -55,9 +55,6 @@ type continuation struct {
 	next *pull
 	seek bool
 }
-
-// spoolFraming is how the read's buffer, always MPEG-TS, is cut.
-func spoolFraming() splice.Framing { return mpegts.Framing{} }
 
 // pullSpec is everything one upstream read starts with.
 type pullSpec struct {
@@ -104,9 +101,20 @@ func startPull(parent context.Context, spec pullSpec) (*pull, error) {
 		}
 		return nil, err
 	}
-	p := &pull{pcm: pcm, pcmOut: pcmOut, floor: spec.floor, probe: spec.probe, spool: sp, proc: proc, stop: stop, begins: spec.begins, timeline: spec.keepTimeline && !spec.live, done: make(chan struct{})}
-	if !spec.live {
-		p.index = splice.NewIndex(spoolFraming().Scanner())
+	p := &pull{
+		pcm:      pcm,
+		pcmOut:   pcmOut,
+		floor:    spec.floor,
+		probe:    spec.probe,
+		spool:    sp,
+		proc:     proc,
+		stop:     stop,
+		begins:   spec.begins,
+		timeline: spec.keepTimeline && !spec.live,
+		done:     make(chan struct{}),
+	}
+	if cuts := encoding.SpoolFormat.Cuts; !spec.live && cuts != nil {
+		p.index = splice.NewIndex(cuts.Scanner())
 	}
 
 	go p.run(ctx)
@@ -239,8 +247,15 @@ func (p *pull) progress() (media.Progress, bool) {
 // continueWith ends this read for next, another rung carrying on where it got to.
 func (p *pull) continueWith(next *pull) { p.carryOn(&continuation{next: next}) }
 
-// seekWith ends this read for next, which reads from where the device asked.
-func (p *pull) seekWith(next *pull) { p.carryOn(&continuation{next: next, seek: true}) }
+// A seek resets progress, so no previous high-water mark applies. Keep
+// readers already observing the old tail in sync, then bypass the old chain.
+func (p *pull) seekWith(previous, next *pull) {
+	c := &continuation{next: next, seek: true}
+	previous.carryOn(c)
+	if p != previous {
+		p.continuedBy.Store(c)
+	}
+}
 
 func (p *pull) carryOn(c *continuation) {
 	p.continuedBy.Store(c)
@@ -261,7 +276,7 @@ func (p *pull) Done() <-chan struct{} { return p.tail().done }
 // Fed is never a read's: castor holds none of its input.
 func (p *pull) Fed() bool { return false }
 
-func (p *pull) onHardware() bool { return onHardware(p.floor.Video) }
+func (p *pull) HardwareEncoder() string { return production.HardwareEncoder(p.floor.Video) }
 
 func (p *pull) Err() error {
 	t := p.tail()
@@ -283,8 +298,6 @@ func (p *pull) Evidence() []string { return p.tail().proc.Evidence().Lines }
 
 // lostMedia reports a read that ended short of what its source declared.
 func (p *pull) lostMedia() bool { return p.tail().proc.LostMedia() }
-
-func (p *pull) exitStatus() int { return p.tail().proc.Evidence().ExitStatus }
 
 // copying is the halves this read passed through untouched, which is what a recovery must stop asking for.
 func (p *pull) copying() media.Axes { return p.floor.Copied() }

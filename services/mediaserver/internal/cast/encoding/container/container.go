@@ -34,8 +34,6 @@ type Format struct {
 	DolbyVisionEntry bool
 	// Sounds is the only audio a sound-only container carries; it carries no picture. Empty for any other container.
 	Sounds []media.Codec
-	// Segments is the content type a segmented delivery is cut into.
-	Segments string
 }
 
 // Tuning is the fixed output configuration of one muxer.

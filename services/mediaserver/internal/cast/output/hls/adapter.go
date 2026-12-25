@@ -10,6 +10,7 @@ import (
 	"github.com/stupside/castor/services/mediaserver/internal/cast/output"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/output/storage"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/output/storage/diskbudget"
+	"github.com/stupside/castor/services/mediaserver/internal/cast/playback"
 	"github.com/stupside/castor/services/mediaserver/internal/ffmpeg"
 	"github.com/stupside/castor/services/mediaserver/internal/media"
 )
@@ -56,7 +57,7 @@ const (
 
 func format() container.Format {
 	return container.Format{
-		ContentType: media.HLS, Extension: ".m3u8", Muxer: ffmpeg.FormatHLS, Delivery: container.DeliverSegmented, Framing: media.FramingOutOfBand, Segments: segmentContainer,
+		ContentType: media.HLS, Extension: ".m3u8", Muxer: ffmpeg.FormatHLS, Delivery: container.DeliverSegmented, Framing: media.FramingOutOfBand,
 		Tuning: container.Tuning{Args: []string{
 			"-hls_time", strconv.FormatFloat(CaptionSegmentDuration.Seconds(), 'f', -1, 64),
 			"-hls_list_size", strconv.Itoa(captionWindowSegments),
@@ -67,6 +68,15 @@ func format() container.Format {
 		}, Output: "stream.m3u8"},
 	}
 }
+
+func (p hlsPlan) Stream(timeline playback.Timeline, _ bool) playback.Output {
+	return playback.Playlist{
+		Timeline:         timeline,
+		Segments:         segmentContainer,
+		EmbeddedCaptions: p.captions != nil,
+	}
+}
+
 func (p hlsPlan) Format() container.Format {
 	f := format()
 	f.DolbyVisionEntry = p.dolbyVisionEntry
@@ -82,6 +92,7 @@ func (p hlsPlan) Format() container.Format {
 	}
 	return f
 }
+
 func (p hlsPlan) EncoderFormat() container.Format {
 	if p.captions == nil {
 		return p.Format()

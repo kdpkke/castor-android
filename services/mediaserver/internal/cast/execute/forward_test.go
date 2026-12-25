@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/stupside/castor/services/mediaserver/internal/cast/compose"
+	"github.com/stupside/castor/services/mediaserver/internal/cast/playback"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/recovery"
 	"github.com/stupside/castor/services/mediaserver/internal/media"
 	"github.com/stupside/castor/services/mediaserver/internal/source"
@@ -23,10 +24,10 @@ import (
 // handedDevice is a fakeDevice that keeps what it was handed.
 type handedDevice struct {
 	*fakeDevice
-	handed Playback
+	handed playback.Request
 }
 
-func (d *handedDevice) Play(ctx context.Context, p Playback) error {
+func (d *handedDevice) Play(ctx context.Context, p playback.Request) error {
 	d.handed = p
 	return d.fakeDevice.Play(ctx, p)
 }
@@ -37,7 +38,7 @@ type lateReader struct {
 	read []byte
 }
 
-func (d *lateReader) Play(ctx context.Context, p Playback) error {
+func (d *lateReader) Play(ctx context.Context, p playback.Request) error {
 	d.handed = p
 	return nil
 }
@@ -139,7 +140,7 @@ func TestRequestedEmbeddedSubtitlesUseTheOriginalOrRemuxForDLNA(t *testing.T) {
 				t.Fatal(err)
 			}
 			switch handed := dev.handed.Stream.(type) {
-			case Source:
+			case playback.Source:
 				file, err := os.ReadFile(tt.file)
 				if err != nil {
 					t.Fatal(err)
@@ -147,7 +148,7 @@ func TestRequestedEmbeddedSubtitlesUseTheOriginalOrRemuxForDLNA(t *testing.T) {
 				if !tt.original || handed.ContentType != tt.want || !bytes.Equal(dev.served, file) {
 					t.Fatalf("unexpected original delivery: %+v (%d bytes)", handed, len(dev.served))
 				}
-			case Served:
+			case playback.Served:
 				if tt.original || handed.ContentType != tt.want {
 					t.Fatalf("unexpected served delivery: %+v", handed)
 				}
@@ -231,7 +232,7 @@ func TestNativeForwardsTheSourceFileToARendererThatNamesItsContainer(t *testing.
 			if err := castOnce(ctx, t, cast, stream); err != nil {
 				t.Fatalf("cast: %v", err)
 			}
-			src, forwarded := dev.handed.Stream.(Source)
+			src, forwarded := dev.handed.Stream.(playback.Source)
 			want := media.Delivery{Fidelity: media.FidelityOriginalFile, DolbyVision: true}
 			if !preserve {
 				want.Fidelity = media.FidelityConverted

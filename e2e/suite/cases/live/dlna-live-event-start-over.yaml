@@ -1,0 +1,19 @@
+# A live EVENT playlist that asks players to start from its first segment (EXT-X-START) is cast from the start, not the edge.
+stream:
+  packaging: hls-ts
+  video: {codec: h264, height: 360}
+  audio: {codec: aac, channels: 2}
+  seconds: 20
+origin:
+  event: {offset: 0}
+  live: {start: 10, every: 1s, end: endlist}
+receiver:
+  device:
+    dlna:
+      sink: "http-get:*:video/mp2t:DLNA.ORG_PN=AVC_TS_HD_AAC_ISO,http-get:*:audio/mp4:DLNA.ORG_PN=AAC_ISO"
+      decodes:
+        video: {h264: 8}
+        audio: {aac: 2}
+expect:
+  delivery: served
+  frames: complete

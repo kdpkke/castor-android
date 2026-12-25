@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/stupside/castor/e2e/timecode"
 )
 
 // Measured is what landed on the tape, read by ffprobe and ffmpeg with no help from castor.
@@ -31,20 +33,36 @@ type Measured struct {
 	Tallest int
 	Last    int
 	// Transfer is ffprobe's color_transfer, empty when untagged.
-	Transfer     string
-	Audio        string
-	Channels     int
-	SampleRate   int
-	Duration     time.Duration
+	Transfer   string
+	Audio      string
+	Channels   int
+	SampleRate int
+	Duration   time.Duration
+	// Source follows the original pictures even when the muxer resets timestamps.
+	Source       timecode.Span
 	VideoPackets int
 	AudioPackets int
 	// VideoStart and AudioStart are each track's first timestamp; their gap is how far out of sync playback opens.
 	VideoStart time.Duration
 	AudioStart time.Duration
+	// Compare packet ends directly. A container duration may include the starting offset.
+	VideoEnd time.Duration
+	AudioEnd time.Duration
 	// DecodeErrors is what a full decode of the tape complained about.
 	DecodeErrors []string
 	// LongestFreeze is the longest stretch between consecutive pictures, where a viewer sees the image stop.
 	LongestFreeze time.Duration
+}
+
+// liveDuration excludes the source offset retained in some recording
+// containers. Both tracks share one presentation clock.
+func (m Measured) liveDuration() time.Duration {
+	start, end := m.VideoStart, m.VideoEnd
+	if m.AudioPackets > 0 {
+		start = min(start, m.AudioStart)
+		end = max(end, m.AudioEnd)
+	}
+	return end - start
 }
 
 type streamFacts struct {
@@ -66,23 +84,26 @@ type streamFacts struct {
 	} `json:"side_data_list"`
 }
 
-// takers fold each stream into the measurement: the tallest picture, as a device's player settles on it, and the first sound.
-var takers = map[string]func(m *Measured, s streamFacts){
-	"video": func(m *Measured, s streamFacts) {
+// include keeps the tallest picture and the first sound track on the tape.
+func (m *Measured) include(s streamFacts) {
+	switch s.Type {
+	case "video":
 		if m.Video != "" && s.Height <= m.Height {
 			return
 		}
-		m.Video, m.Width, m.Height, m.Depth, m.Chroma = s.Codec, s.Width, s.Height, depth(s), chroma(s.PixFmt)
-		m.Level, m.FieldOrder, m.Transfer, m.Rotation = s.Level, s.FieldOrder, s.Transfer, rotation(s)
+		m.Video, m.Width, m.Height = s.Codec, s.Width, s.Height
+		m.Depth, m.Chroma = depth(s), chroma(s.PixFmt)
+		m.Level, m.FieldOrder = s.Level, s.FieldOrder
+		m.Transfer, m.Rotation = s.Transfer, rotation(s)
 		m.VideoPackets, m.VideoStart = atoi(s.Packets), seconds(s.StartTime)
-	},
-	"audio": func(m *Measured, s streamFacts) {
+
+	case "audio":
 		if m.Audio != "" {
 			return
 		}
 		m.Audio, m.Channels, m.SampleRate = s.Codec, s.Channels, atoi(s.SampleRate)
 		m.AudioPackets, m.AudioStart = atoi(s.Packets), seconds(s.StartTime)
-	},
+	}
 }
 
 // measure counts packets rather than trusting headers, since a stream header survives a muxer that dropped every packet.
@@ -104,16 +125,16 @@ func measure(ffmpeg, ffprobe, tape string) (Measured, error) {
 	if err := json.Unmarshal(out, &report); err != nil {
 		return Measured{}, err
 	}
+
 	m := Measured{Duration: seconds(report.Format.Duration)}
 	for _, s := range report.Streams {
-		if take, ok := takers[s.Type]; ok {
-			take(&m, s)
-		}
+		m.include(s)
 	}
+
 	if m.Tallest, m.Last, err = keyframeHeights(ctx, ffprobe, tape); err != nil {
 		return Measured{}, err
 	}
-	if m.LongestFreeze, err = longestFreeze(ctx, ffprobe, tape); err != nil {
+	if m.VideoEnd, m.LongestFreeze, err = packetTimes(ctx, ffprobe, tape, "v:0"); err != nil {
 		return Measured{}, err
 	}
 	m.DecodeErrors, m.Combed = decode(ctx, ffmpeg, tape, m.VideoPackets > 0)
@@ -134,29 +155,44 @@ func keyframeHeights(ctx context.Context, ffprobe, tape string) (tallest, last i
 	return tallest, last, nil
 }
 
-// longestFreeze walks the pictures in the order they were written, keeping the widest step forward past every one before it.
-func longestFreeze(ctx context.Context, ffprobe, tape string) (time.Duration, error) {
-	out, err := exec.CommandContext(ctx, ffprobe, "-v", "error", "-select_streams", "v:0",
-		"-show_entries", "packet=pts_time", "-of", "csv=p=0", tape).Output()
+// packetTimes walks one track in mux order. B-frames can arrive out of
+// order, so only a new high timestamp advances the presentation clock.
+func packetTimes(ctx context.Context, ffprobe, tape, track string) (end, longest time.Duration, err error) {
+	out, err := exec.CommandContext(ctx, ffprobe, "-v", "error", "-select_streams", track,
+		"-show_entries", "packet=pts_time,duration_time", "-of", "json", tape).Output()
 	if err != nil {
-		return 0, fmt.Errorf("reading the tape's picture times: %w", err)
+		return 0, 0, fmt.Errorf("reading %s packet times: %w", track, err)
 	}
-	var longest, reached time.Duration
+	var report struct {
+		Packets []struct {
+			Start    string `json:"pts_time"`
+			Duration string `json:"duration_time"`
+		} `json:"packets"`
+	}
+	if err := json.Unmarshal(out, &report); err != nil {
+		return 0, 0, err
+	}
+
+	var reached time.Duration
 	started := false
-	for f := range strings.FieldsSeq(string(out)) {
-		if f = strings.TrimSuffix(f, ","); f == "N/A" {
+	for _, packet := range report.Packets {
+		if packet.Start == "" || packet.Start == "N/A" {
 			continue
 		}
-		at := seconds(f)
+		at := seconds(packet.Start)
 		switch {
-		// A clock that jumps back is a new run of timestamps, not a picture shown twice.
 		case !started || at < reached-time.Second:
+			// A clock reset starts a new run.
 			reached, started = at, true
 		case at > reached:
-			longest, reached = max(longest, at-reached), at
+			longest = max(longest, at-reached)
+			reached = at
+		default:
+			continue
 		}
+		end = at + seconds(packet.Duration)
 	}
-	return longest, nil
+	return end, longest, nil
 }
 
 // decode plays the whole tape through ffmpeg, keeping what it complains about and whether idet sees combing.

@@ -91,7 +91,7 @@ func keepsSource(action Action, a Attempt) bool {
 // resumeAt is where a cast that played is taken up, and whether that is known: the viewer's place, or a live program's edge.
 func (f *fault) resumeAt() (time.Duration, bool) {
 	switch {
-	case f.attempt.Live():
+	case f.attempt.Program.Live():
 		return 0, true
 	case f.evidence.Reached >= health.Playing:
 		at, placed := f.evidence.Vitals.Reached()

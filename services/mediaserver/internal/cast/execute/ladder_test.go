@@ -74,7 +74,12 @@ func ladderPlan(program media.Program) fetch.Plan {
 	return uniformFetchPlan(program, fetch.Policy{Deadline: testReadDeadline, SegmentRetries: 3, Pace: fetch.Pace{Realtime: 1, Burst: time.Minute, Catchup: 2}})
 }
 
-func (l *ladderOrigin) Resolve(_ context.Context, _ *source.Stream, chosen source.Rendition, _ media.Bitrate) (source.Resolution, error) {
+func (l *ladderOrigin) Resolve(
+	_ context.Context,
+	_ *source.Stream,
+	chosen source.Rendition,
+	_ media.Bitrate,
+) (source.Resolution, error) {
 	program, ok := l.programs[chosen.URL.String()]
 	if !ok {
 		return source.Resolution{}, fmt.Errorf("no such rung: %s", chosen.URL)
@@ -124,7 +129,12 @@ func frames(t *testing.T, ffprobePath, file string) (widths map[int]map[int]int,
 }
 
 // moved runs a cast of the ladder's heavy rung on caps, switches it to ceiling once its device has taken head bytes, and returns it with after bytes more.
-func moved(t *testing.T, caps media.Capabilities, head, after int, ceiling media.Bitrate) (served []byte, ladder *ladderOrigin, p presentation) {
+func moved(
+	t *testing.T,
+	caps media.Capabilities,
+	head, after int,
+	ceiling media.Bitrate,
+) (served []byte, ladder *ladderOrigin, p presentation) {
 	t.Helper()
 	ffmpegPath, ffprobePath := requireFFmpegTools(t)
 	ladder = serveLadder(t, ffmpegPath)
@@ -137,13 +147,13 @@ func moved(t *testing.T, caps media.Capabilities, head, after int, ceiling media
 		Try: 1, Program: program, Fetch: ladderPlan(program),
 		Stream: &source.Stream{URL: ladder.hi.URL, ContentType: media.HLS}, Origin: source.Origin{Renditions: []source.Rendition{ladder.hi, ladder.lo}}, Rendition: ladder.hi,
 	})
-	t.Cleanup(func() { _ = s.releases.release() })
+	t.Cleanup(func() { _ = s.scope.Release() })
 	var err error
 	if p, err = s.preparePresentation(); err != nil {
 		t.Fatalf("preparing: %v", err)
 	}
-	if p.delivery == nil || p.delivery.rate == nil {
-		t.Fatalf("the delivery cannot change: %+v", p.delivery)
+	if p.local() == nil || p.local().rate == nil {
+		t.Fatalf("the delivery cannot change: %+v", p.local())
 	}
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, p.target.String(), nil)
 	resp, err := reader.Do(req)
@@ -155,7 +165,7 @@ func moved(t *testing.T, caps media.Capabilities, head, after int, ceiling media
 	if _, err := io.ReadFull(resp.Body, first); err != nil {
 		t.Fatalf("reading the head of the stream: %v", err)
 	}
-	from, err := p.delivery.rate.Switch(ctx, ceiling)
+	from, err := p.local().rate.Switch(ctx, ceiling)
 	if err != nil {
 		t.Fatalf("switching to %s: %v", ceiling, err)
 	}
@@ -227,12 +237,12 @@ func TestASeamedProgramIsNeverCarriedOnFromAnotherRung(t *testing.T) {
 		Try: 1, Program: program, Fetch: ladderPlan(program),
 		Stream: &source.Stream{URL: ladder.hi.URL, ContentType: media.HLS}, Origin: source.Origin{Renditions: []source.Rendition{ladder.hi, ladder.lo}}, Rendition: ladder.hi,
 	})
-	t.Cleanup(func() { _ = s.releases.release() })
+	t.Cleanup(func() { _ = s.scope.Release() })
 	p, err := s.preparePresentation()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.delivery.rate.Switch(ctx, 1_200_000); err != nil {
+	if _, err := p.local().rate.Switch(ctx, 1_200_000); err != nil {
 		t.Fatalf("switching to a lighter ceiling: %v", err)
 	}
 	if p.reached.reader.tail() != p.reached.reader {
@@ -254,6 +264,7 @@ func TestADeliveryFromAnEncoderMovesToALighterRungOfItsSource(t *testing.T) {
 
 // The cast that read the lighter rung is asked for more once its device can take it, and goes back to the heavy one.
 func TestACastOnALighterRungGoesBackToTheHeavyOne(t *testing.T) {
+	timelines := trackTwoTimelines(t)
 	ffmpegPath, ffprobePath := requireFFmpegTools(t)
 	ladder := serveLadder(t, ffmpegPath)
 	c := realCast(&fakeDevice{caps: dlnaLike()}, ffmpegPath, ffprobePath)
@@ -265,12 +276,11 @@ func TestACastOnALighterRungGoesBackToTheHeavyOne(t *testing.T) {
 		Try: 1, Program: program, Fetch: ladderPlan(program),
 		Stream: &source.Stream{URL: ladder.hi.URL, ContentType: media.HLS}, Origin: source.Origin{Renditions: []source.Rendition{ladder.hi, ladder.lo}}, Rendition: ladder.hi,
 	})
-	t.Cleanup(func() { _ = s.releases.release() })
+	t.Cleanup(func() { _ = s.scope.Release() })
 	p, err := s.preparePresentation()
 	if err != nil {
 		t.Fatal(err)
 	}
-	timelines := &unfollowing{}
 	s.Timelines = timelines
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, p.target.String(), nil)
 	resp, err := reader.Do(req)
@@ -288,18 +298,18 @@ func TestACastOnALighterRungGoesBackToTheHeavyOne(t *testing.T) {
 		served = append(served, chunk[:got]...)
 	}
 	take(600 << 10)
-	if _, err := p.delivery.rate.Switch(ctx, 1_200_000); err != nil {
+	if _, err := p.local().rate.Switch(ctx, 1_200_000); err != nil {
 		t.Fatalf("switch to the lighter rung: %v", err)
 	}
 	// Time for the first cut to reach the device before the next.
 	take(3 << 20)
-	if _, err := p.delivery.rate.Switch(ctx, 0); err != nil {
+	if _, err := p.local().rate.Switch(ctx, 0); err != nil {
 		t.Fatalf("switch back to the heavy rung: %v", err)
 	}
 	take(9 << 20)
-	for deadline := time.Now().Add(5 * time.Second); timelines.given.Load() != 1; time.Sleep(50 * time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); timelines.released[0].Load() != 1; time.Sleep(50 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatalf("the lighter rung's timeline was given back %d times once the heavy rung replaced it, want once while the cast plays", timelines.given.Load())
+			t.Fatal("the lighter rung did not release its timeline exactly once after switching back")
 		}
 	}
 	served = served[:len(served)/packet*packet]
@@ -353,12 +363,12 @@ func TestAMoveToAnotherRungStillWaitingStands(t *testing.T) {
 		Try: 1, Program: program, Fetch: ladderPlan(program),
 		Stream: &source.Stream{URL: ladder.hi.URL, ContentType: media.HLS}, Origin: source.Origin{Renditions: []source.Rendition{ladder.hi, ladder.lo}}, Rendition: ladder.hi,
 	})
-	t.Cleanup(func() { _ = s.releases.release() })
+	t.Cleanup(func() { _ = s.scope.Release() })
 	p, err := s.preparePresentation()
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := p.delivery.rate.(*adjustable)
+	a := p.local().rate.(*adjustable)
 	chain, _ := a.chain()
 	time.Sleep(3 * time.Second)
 	if _, err := chain.Switch(ctx, 1_200_000); err != nil {

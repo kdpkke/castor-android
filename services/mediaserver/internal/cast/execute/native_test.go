@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/stupside/castor/services/mediaserver/internal/cast/compose"
+	"github.com/stupside/castor/services/mediaserver/internal/cast/output/outputtest"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/recovery"
 	"github.com/stupside/castor/services/mediaserver/internal/media"
 	"github.com/stupside/castor/services/mediaserver/internal/source"
@@ -61,12 +62,10 @@ func TestNativeLiveFallbackProducesPlayableMediaThroughBothReadPaths(t *testing.
 	program.Inputs[0].Fetch.Live = true
 	for _, selfFetch := range []bool{true, false} {
 		t.Run(map[bool]string{true: "remux", false: "read-once"}[selfFetch], func(t *testing.T) {
-			dev := &fakeDevice{caps: chromecastLike(media.MP4), drain: true}
+			dev := &fakeDevice{caps: outputtest.ChromecastLike(media.MP4), drain: true}
 			dev.caps.SelfFetch = selfFetch
 			cast := realCast(dev, ffmpegPath, ffprobePath)
-			cast.Encoders = func(_ context.Context, codec media.Codec, _ bool) (encoder.Encoder, bool) {
-				return encoder.Encoder{Name: "libx264", Codec: media.CodecH264}, codec == media.CodecH264
-			}
+			cast.Encoders = encoder.NewPool(ffmpegPath, []encoder.Encoder{{Name: "libx264", Codec: media.CodecH264}})
 			cast.PreserveSource = true
 			turns := &liveFallbackTurns{}
 			ctx, cancel := context.WithTimeout(t.Context(), castTimeout)

@@ -19,7 +19,9 @@ import (
 	"github.com/stupside/castor/services/mediaserver/internal/cast/encoding/fetch"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/health"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/output"
+	"github.com/stupside/castor/services/mediaserver/internal/cast/output/outputtest"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/output/storage"
+	"github.com/stupside/castor/services/mediaserver/internal/cast/playback"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/recovery"
 	"github.com/stupside/castor/services/mediaserver/internal/encoder"
 	"github.com/stupside/castor/services/mediaserver/internal/encoder/software"
@@ -49,7 +51,7 @@ func TestOutputRetainsTracksDiscoveredByTheBufferedRead(t *testing.T) {
 			}
 			path := generateFixture(t, ffmpegPath, "output.ts", 1, args)
 			s := testPreparation(t.Context(), Cast{Probes: probe.FFprobe(ffprobePath)}, recovery.Attempt{})
-			t.Cleanup(func() { _ = s.releases.release() })
+			t.Cleanup(func() { _ = s.scope.Release() })
 			p := took(t, over)
 			close(p.buf.reader.done)
 			d := delivery{sink: &artifactMechanism{path: path}, output: p.buf.reader}
@@ -80,7 +82,7 @@ func TestNativeTrialValidatesOriginalTracksInsteadOfUnverifiedReceiverDefaults(t
 		t.Fatal(err)
 	}
 	s := testPreparation(t.Context(), Cast{Probes: probes, PreserveSource: true}, recovery.Attempt{})
-	t.Cleanup(func() { _ = s.releases.release() })
+	t.Cleanup(func() { _ = s.scope.Release() })
 	p := took(t, over)
 	close(p.buf.reader.done)
 	d := delivery{sink: &artifactMechanism{path: path}, output: p.buf.reader}
@@ -107,7 +109,7 @@ func TestNativeTrialValidatesOriginalTracksInsteadOfUnverifiedReceiverDefaults(t
 // playing is a buffered cast handed to a device, whose delivery ends as its mechanism says.
 type playing struct {
 	buf  *buffered
-	dev  Device
+	dev  playback.Device
 	mech *fakeMechanism
 }
 
@@ -130,22 +132,35 @@ func over(context.Context) error { return nil }
 
 // fakeMechanism is a delivery whose answers a test states outright.
 type fakeMechanism struct {
+	wait     func(ctx context.Context) error
+	audience health.Audience
+	settled  error
+	asked    atomic.Int64
+	// published is how far into the media a device can fetch, where the delivery states it.
 	published func() time.Duration
-	wait      func(ctx context.Context) error
-	audience  health.Audience
-	settled   error
-	asked     atomic.Int64
 }
 
-func (m *fakeMechanism) Path() string                                      { return "" }
-func (m *fakeMechanism) Handler() http.Handler                             { return http.NotFoundHandler() }
+func (m *fakeMechanism) Path() string { return "" }
+
+func (m *fakeMechanism) Handler() http.Handler { return http.NotFoundHandler() }
+
 func (m *fakeMechanism) Wait(ctx context.Context, _ <-chan struct{}) error { return m.wait(ctx) }
-func (m *fakeMechanism) Audience() health.Audience                         { return m.audience }
-func (m *fakeMechanism) Settled(media.Progress) error                      { m.asked.Add(1); return m.settled }
-func (m *fakeMechanism) Close() error                                      { return nil }
+
+func (m *fakeMechanism) Audience() health.Audience { return m.audience }
+
+func (m *fakeMechanism) Settled(media.Progress) error {
+	m.asked.Add(1)
+	return m.settled
+}
+
+func (m *fakeMechanism) Close() error { return nil }
 
 func (m *fakeMechanism) Artifact() output.Artifact {
-	return output.Artifact{Published: m.published, Subject: "a stated delivery", Landed: func() (int64, error) { return 8 << 20, nil }}
+	return output.Artifact{
+		Subject:   "a stated delivery",
+		Landed:    func() (int64, error) { return 8 << 20, nil },
+		Published: m.published,
+	}
 }
 
 // observedDevice is a device whose playback lifecycle a case states.
@@ -154,8 +169,10 @@ type observedDevice struct {
 	wait func(context.Context) error
 }
 
-func (observedDevice) Play(context.Context, Playback) error { return nil }
-func (observedDevice) Capabilities() media.Capabilities     { return media.Capabilities{} }
+func (observedDevice) Play(context.Context, playback.Request) error { return nil }
+
+func (observedDevice) Capabilities() media.Capabilities { return media.Capabilities{} }
+
 func (r observedDevice) AwaitEnd(ctx context.Context) error { return r.wait(ctx) }
 
 func TestAPlayingRemuxIsWatchedOverItsEncoder(t *testing.T) {
@@ -355,13 +372,13 @@ func TestTeardownStopsAnEncoderParkedOnAnInputThatWentQuiet(t *testing.T) {
 			if err := awaitArtifact(t.Context(), d); err != nil {
 				t.Fatal(err)
 			}
-			if err := hand(t.Context(), probingDevice{}, Playback{URL: d.URL(), Stream: Served{ContentType: opts.Format.ContentType}}); err != nil {
+			if err := hand(t.Context(), probingDevice{}, playback.Request{URL: d.URL(), Stream: playback.Served{ContentType: opts.Format.ContentType}}); err != nil {
 				t.Fatal(err)
 			}
 
 			const teardown = 30 * time.Second
 			done := make(chan error, 1)
-			go func() { done <- s.releases.release() }()
+			go func() { done <- s.scope.Release() }()
 			select {
 			case err := <-done:
 				if err != nil {
@@ -410,9 +427,16 @@ func programHead(t *testing.T, ffmpegPath string) []byte {
 func servingAttempt(t *testing.T, ffmpegPath string) *preparation {
 	t.Helper()
 	s := testPreparation(t.Context(),
-		Cast{FFmpegPath: ffmpegPath, Encoders: encoder.Best(ffmpegPath, nil, software.Family{Preset: software.Veryfast}), InputArgs: formats.InputArgs, Outputs: testOutputs(), Publisher: loopback{}, Timelines: direct{}},
+		Cast{
+			FFmpegPath: ffmpegPath,
+			Encoders:   encoder.NewPool(ffmpegPath, nil, software.Family{Preset: software.Veryfast}),
+			InputArgs:  formats.InputArgs,
+			Outputs:    outputtest.Factory(),
+			Publisher:  outputtest.Loopback{},
+			Timelines:  direct{},
+		},
 		recovery.Attempt{})
-	t.Cleanup(func() { _ = s.releases.release() })
+	t.Cleanup(func() { _ = s.scope.Release() })
 	return s
 }
 
@@ -422,7 +446,7 @@ func openFixture(t *testing.T, contentType, workDir string) delivery {
 	ffmpegPath, _ := requireFFmpegTools(t)
 	origin := serveFixture(t, ffmpegPath)
 	s := servingAttempt(t, ffmpegPath)
-	selected, err := testOutputs().Select(chromecastLike(contentType), nil, false)
+	selected, err := outputtest.Factory().Select(outputtest.ChromecastLike(contentType), nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -445,7 +469,7 @@ func openFixture(t *testing.T, contentType, workDir string) delivery {
 // probingDevice accepts the URL, probes it like a real firmware, and never takes a byte.
 type probingDevice struct{ noPlayhead }
 
-func (probingDevice) Play(ctx context.Context, p Playback) error {
+func (probingDevice) Play(ctx context.Context, p playback.Request) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, p.URL.String(), nil)
 	if err != nil {
 		return err
@@ -464,7 +488,12 @@ func (probingDevice) AwaitEnd(ctx context.Context) error {
 
 func (probingDevice) Capabilities() media.Capabilities { return media.Capabilities{} }
 
-func programSourceWithin(t *testing.T, sourceURL *url.URL, contentType string, rwTimeout time.Duration) encoding.ProgramSource {
+func programSourceWithin(
+	t *testing.T,
+	sourceURL *url.URL,
+	contentType string,
+	rwTimeout time.Duration,
+) encoding.ProgramSource {
 	t.Helper()
 	program, err := media.NewProgram(media.Program{
 		Inputs: []media.Input{{ID: media.PrimaryInputID, URL: sourceURL, ContentType: contentType}},
@@ -487,15 +516,17 @@ func programSourceWithin(t *testing.T, sourceURL *url.URL, contentType string, r
 	return source
 }
 
-func (observedDevice) Pause(context.Context) error  { return nil }
+func (observedDevice) Pause(context.Context) error { return nil }
+
 func (observedDevice) Resume(context.Context) error { return nil }
 
-func (probingDevice) Pause(context.Context) error  { return nil }
+func (probingDevice) Pause(context.Context) error { return nil }
+
 func (probingDevice) Resume(context.Context) error { return nil }
 
 func testEncoding(t *testing.T, opts encoding.EncodeOptions) encodePlan {
 	t.Helper()
-	selected, err := testOutputs().Select(chromecastLike(opts.Format.ContentType), nil, false)
+	selected, err := outputtest.Factory().Select(outputtest.ChromecastLike(opts.Format.ContentType), nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}

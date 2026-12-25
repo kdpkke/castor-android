@@ -1,9 +1,7 @@
 package execute
 
 import (
-	"context"
 	"log/slog"
-	"net/http"
 	"slices"
 	"time"
 
@@ -19,29 +17,6 @@ type Captions struct {
 	Client    source.Client
 }
 
-// withCaptionInfo answers a renderer asking for the SRT published with this video.
-func withCaptionInfo(ctx context.Context, next http.Handler, published []media.Caption) http.Handler {
-	var captionURL string
-	for _, caption := range published {
-		if caption.Format == media.CaptionSRT && caption.URL != nil {
-			captionURL = caption.URL.String()
-			break
-		}
-	}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if (r.Method == http.MethodHead || r.Method == http.MethodGet) && len(r.Header.Values("getCaptionInfo.sec")) > 0 {
-			reason := "no SRT published"
-			if captionURL != "" {
-				w.Header().Set("CaptionInfo.sec", captionURL)
-				reason = "SRT published"
-			}
-			slog.InfoContext(ctx, "stream caption info requested", "from", r.RemoteAddr, "method", r.Method,
-				"sent", captionURL != "", "reason", reason)
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
 // fetchedCaption is the source caption a cast shows, as the source wrote it.
 type fetchedCaption struct {
 	language, name string
@@ -49,27 +24,20 @@ type fetchedCaption struct {
 	vtt            string
 }
 
-// shownCaptions serves the fetched caption for the device, its cues moved to where the attempt's program starts.
+// shownCaptions serves the fetched caption for the device, its cues moved to where what the device plays begins.
 // A caption is a courtesy: whatever stops it is logged and the cast plays without.
-func (s *preparation) shownCaptions(start time.Duration) []media.Caption {
+func (s *preparation) shownCaptions() []media.Caption {
 	c := s.caption
 	if c == nil {
 		return nil
 	}
-	vtt := c.vtt
-	if start > 0 {
-		vtt = captions.Shifted(vtt, start)
-	}
-	name, contentType, body := "captions.vtt", "text/vtt", vtt
-	if c.format == media.CaptionSRT {
-		name, contentType, body = "captions.srt", "text/srt", captions.SRT(vtt)
-	}
-	u, closeStatic, err := output.Static(s.ctx, s.Publisher, name, contentType, body)
+	file := captions.Render(c.format, c.vtt, s.begins())
+	u, closeStatic, err := output.Static(s.ctx, s.Publisher, file.Name, file.ContentType, file.Body)
 	if err != nil {
 		slog.WarnContext(s.ctx, "casting without the source's captions", "error", err)
 		return nil
 	}
-	s.releases.publication(closeStatic)
+	s.scope.Publication(closeStatic)
 	slog.InfoContext(s.ctx, "showing the source's captions", "language", c.language, "format", string(c.format))
 	return []media.Caption{{URL: u, Format: c.format, Language: c.language, Name: c.name, Default: true}}
 }
@@ -90,7 +58,7 @@ func (s *preparation) fetchCaption() *fetchedCaption {
 	for _, track := range published {
 		available = append(available, track.Language)
 	}
-	format, ok := captionFormat(s.capabilities)
+	format, ok := captions.Select(s.capabilities)
 	if !ok {
 		slog.InfoContext(s.ctx, "renderer declares no caption format", "requested", want.Languages, "available", available, "published", len(published))
 		return nil
@@ -116,16 +84,6 @@ func (s *preparation) fetchCaption() *fetchedCaption {
 		return &fetchedCaption{language: pick.Language, name: pick.Name, format: format, vtt: vtt}
 	}
 	return nil
-}
-
-// captionFormat is the format a device takes captions in, WebVTT before SubRip.
-func captionFormat(c media.Capabilities) (media.CaptionFormat, bool) {
-	for _, f := range []media.CaptionFormat{media.CaptionVTT, media.CaptionSRT} {
-		if slices.ContainsFunc(c.Formats, func(format media.FormatSupport) bool { return slices.Contains(format.Captions, f) }) {
-			return f, true
-		}
-	}
-	return "", false
 }
 
 // playbackCapabilities keeps sidecar support attached to the codec/transport

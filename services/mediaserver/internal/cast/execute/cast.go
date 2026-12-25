@@ -2,21 +2,28 @@ package execute
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
-	"net/url"
-	"time"
 
+	"github.com/stupside/castor/internal/telemetry"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/encoding"
-	"github.com/stupside/castor/services/mediaserver/internal/cast/encoding/codec"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/health"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/output"
+	"github.com/stupside/castor/services/mediaserver/internal/cast/playback"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/recovery"
+	"github.com/stupside/castor/services/mediaserver/internal/encoder"
 	"github.com/stupside/castor/services/mediaserver/internal/ffmpeg"
 	"github.com/stupside/castor/services/mediaserver/internal/media"
 	"github.com/stupside/castor/services/mediaserver/internal/probe"
 	"github.com/stupside/castor/services/mediaserver/internal/subtitle"
 )
+
+// Encoders selects a working video encoder and can withdraw a failed one from later casts.
+type Encoders interface {
+	Best(ctx context.Context, codec media.Codec, software bool) (encoder.Encoder, bool)
+	Retire(name string) bool
+}
 
 // Machinery is what every attempt of every cast runs on.
 type Machinery struct {
@@ -28,7 +35,7 @@ type Machinery struct {
 	Binary     ffmpeg.Binary
 
 	// Encoders is the host's encoder lookup, bound to that binary.
-	Encoders codec.Encoders
+	Encoders Encoders
 
 	// Probes measures what an attempt reads: its source program, or its local buffer.
 	Probes probe.FFprobe
@@ -36,18 +43,24 @@ type Machinery struct {
 	// InputArgs is how ffmpeg opens an input, as its source format says.
 	InputArgs encoding.InputArgs
 
-	// Retire keeps hardware video out of later casts, nil where nothing does (Android extension, retire.go).
-	Retire func(ctx context.Context, why error)
 	// CarryOn carries a chain on in software in the same stream when its hardware encoder fails, instead of making the
 	// cast again (Android extension, carryon.go).
 	CarryOn bool
+}
+
+// A host without encoders can still copy compatible tracks.
+func (m *Machinery) bestEncoder(ctx context.Context, codec media.Codec, software bool) (encoder.Encoder, bool) {
+	if m.Encoders == nil {
+		return encoder.Encoder{}, false
+	}
+	return m.Encoders.Best(ctx, codec, software)
 }
 
 // Cast is what one cast's attempts run with, on the machinery every cast shares.
 type Cast struct {
 	Machinery
 
-	Device Device
+	Device playback.Device
 
 	Publisher output.Publisher
 
@@ -63,7 +76,8 @@ type Cast struct {
 
 	// MaxHeight is the tallest picture the cast may show.
 	MaxHeight media.HeightCap
-	// PreserveSource forbids conversions and rendition changes unless recovery optimized this live attempt.
+
+	// PreserveSource forbids conversions and rendition changes unless recovery optimized this live attempt (Android extension).
 	PreserveSource bool
 
 	// Resolver reads the other rungs of a source, which a cast moves between while it plays; nil keeps it on its first.
@@ -72,103 +86,8 @@ type Cast struct {
 	// MaxBitrate is the most the cast may ask of the device's link, zero for none.
 	MaxBitrate media.Bitrate
 
-	// Delivering hears what each attempt handed its device, once the device took it; nil hears nothing.
+	// Delivering hears what each attempt handed its device, once the device took it; nil hears nothing (Android extension).
 	Delivering func(media.Delivery)
-}
-
-// Device is what a cast plays on, connected for the whole cast by whoever lent it, who also closes it.
-type Device interface {
-	// Playhead is where the device says it plays; a device that cannot say answers with ok false.
-	health.Playhead
-
-	Play(ctx context.Context, p Playback) error
-
-	AwaitEnd(ctx context.Context) error
-
-	// Pause holds the device on its picture until Resume, while the read behind it gets ahead again.
-	Pause(context.Context) error
-	Resume(context.Context) error
-
-	Capabilities() media.Capabilities
-}
-
-// Playback is what a device is pointed at: the stream at URL, and the captions shown over it.
-type Playback struct {
-	URL      *url.URL
-	Captions []media.Caption
-	Stream   Stream
-	// Begins is where in the media the stream starts.
-	Begins time.Duration
-}
-
-// Stream is how what the device plays reaches it: a Source, a Served stream or a Playlist.
-type Stream interface {
-	// Length is how long the stream runs from where it begins, zero where the source declared none or it has no end.
-	Length() time.Duration
-}
-
-// Source is the source itself, fetched from its own server, which alone knows how it seeks.
-type Source struct {
-	ContentType string
-	// Direct means the receiver fetches the media bytes from the origin.
-	Direct bool
-	// ResumeAt asks a direct renderer to seek after loading the complete source.
-	ResumeAt time.Duration
-	// Runtime is zero where the source declared none.
-	Runtime time.Duration
-	// Live is a source with no end, which has no Runtime.
-	Live bool
-}
-
-// Served is one stream castor serves, from its start only where it has no Runtime.
-type Served struct {
-	ContentType string
-	Runtime     *Runtime
-	// Live is a stream with no end, which has no Runtime.
-	Live bool
-}
-
-// Runtime is a served stream's length from where it begins; TimeSeek serves it from any time within.
-type Runtime struct {
-	Length   time.Duration
-	TimeSeek bool
-}
-
-// Playlist is an HLS playlist castor serves, which the device seeks within by its segments.
-type Playlist struct {
-	// Runtime is zero where the source declared none.
-	Runtime time.Duration
-	// Segments is the content type the playlist is cut into.
-	Segments string
-	// Live is a playlist with no end, which has no Runtime.
-	Live bool
-	// EmbeddedCaptions is a playlist that lists the generated captions itself, for the device to show.
-	EmbeddedCaptions bool
-}
-
-func (s Source) Length() time.Duration   { return s.Runtime }
-func (p Playlist) Length() time.Duration { return p.Runtime }
-func (s Served) Length() time.Duration {
-	if s.Runtime == nil {
-		return 0
-	}
-	return s.Runtime.Length
-}
-
-func (s Source) LogValue() slog.Value {
-	return slog.GroupValue(slog.String("kind", "source"), slog.String("content_type", s.ContentType), slog.Duration("runtime", s.Runtime), slog.Bool("live", s.Live))
-}
-
-func (s Served) LogValue() slog.Value {
-	attrs := []slog.Attr{slog.String("kind", "served"), slog.String("content_type", s.ContentType), slog.Bool("live", s.Live)}
-	if s.Runtime != nil {
-		attrs = append(attrs, slog.Duration("runtime", s.Runtime.Length), slog.Bool("time_seek", s.Runtime.TimeSeek))
-	}
-	return slog.GroupValue(attrs...)
-}
-
-func (p Playlist) LogValue() slog.Value {
-	return slog.GroupValue(slog.String("kind", "playlist"), slog.Duration("runtime", p.Runtime))
 }
 
 // Subtitles opens the transcription chosen for this attempt, independently of
@@ -196,3 +115,46 @@ type burnRenderer interface {
 type Timelines interface {
 	Republish(ctx context.Context, program media.Program) (media.Program, func() error, error)
 }
+
+// Only a certified presentation can start playback. Partial results stay
+// with the preparation job for diagnostics and cleanup.
+type readyPresentation presentation
+
+func certifyPresentation(p presentation) (*readyPresentation, error) {
+	if p.target == nil || p.target.Host == "" {
+		return nil, errors.New("presentation has no playable target")
+	}
+	if p.route == nil || !playback.Valid(p.stream()) {
+		return nil, errors.New("presentation has no validated stream")
+	}
+	ready := readyPresentation(p)
+	return &ready, nil
+}
+
+func (p *readyPresentation) play(ctx context.Context, device playback.Device) error {
+	return hand(ctx, device, playback.Request{URL: p.target, Captions: p.captions, Stream: p.stream(), Begins: p.reached.began})
+}
+
+// hand points the device at p.
+func hand(ctx context.Context, dev playback.Device, p playback.Request) (err error) {
+	ctx, finish := telemetry.Start(ctx, telemetry.Play)
+	defer func() { finish(err) }()
+	original, source := p.Stream.(playback.Source)
+	slog.InfoContext(ctx, "starting playback", "host", p.URL.Host, "stream", p.Stream)
+	if err := dev.Play(ctx, p); err != nil {
+		return &playRefused{err: err, source: source, direct: original.Direct}
+	}
+	return nil
+}
+
+// playRefused is the device's own refusal of the URL it was handed.
+type playRefused struct {
+	err    error
+	source bool
+	// direct is a source the device was asked to fetch from its origin (Android extension).
+	direct bool
+}
+
+func (e *playRefused) Error() string { return "starting playback: " + e.err.Error() }
+
+func (e *playRefused) Unwrap() error { return e.err }

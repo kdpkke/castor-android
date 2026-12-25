@@ -4,10 +4,11 @@ import (
 	"log/slog"
 	"slices"
 
-	"github.com/stupside/castor/services/mediaserver/internal/cast/encoding"
-	"github.com/stupside/castor/services/mediaserver/internal/cast/encoding/fetch"
-
 	"github.com/stupside/castor/services/mediaserver/internal/cast/compose"
+	"github.com/stupside/castor/services/mediaserver/internal/cast/encoding"
+	"github.com/stupside/castor/services/mediaserver/internal/cast/encoding/container"
+	"github.com/stupside/castor/services/mediaserver/internal/cast/encoding/fetch"
+	"github.com/stupside/castor/services/mediaserver/internal/cast/execute/inspection"
 	"github.com/stupside/castor/services/mediaserver/internal/media"
 	"github.com/stupside/castor/services/mediaserver/internal/source"
 )
@@ -16,7 +17,7 @@ import (
 func (s *preparation) measureEmbeddedInput() {
 	program := &s.attempt.Program
 	if _, ok := program.Measurement(); ok || s.capabilities.SelfFetch ||
-		s.Captions == nil || len(s.Captions.Languages) == 0 || s.attempt.Live() || len(program.Inputs) != 1 ||
+		s.Captions == nil || len(s.Captions.Languages) == 0 || s.attempt.Program.Live() || len(program.Inputs) != 1 ||
 		program.Inputs[0].Fetching().Segmented {
 		return
 	}
@@ -25,9 +26,9 @@ func (s *preparation) measureEmbeddedInput() {
 	if err != nil {
 		return
 	}
-	facts := measure(s.ctx, "the input with requested embedded subtitles", s.Probes.Source(*program, bound.ProbeInputs()))
-	if facts.measured {
-		program.SetMeasurement(facts.probe)
+	facts := inspection.Measure(s.ctx, "the input with requested embedded subtitles", s.Probes.Source(*program, bound.ProbeInputs()))
+	if facts.Complete {
+		program.SetMeasurement(facts.Probe)
 	}
 }
 
@@ -53,7 +54,7 @@ func (s *preparation) embedded(shape compose.Shape, probe media.ProbeInfo) (matc
 		return matched, nil, "embedded subtitle fallback is for DLNA delivery"
 	case !slices.ContainsFunc(shape.Device.Formats, func(f media.FormatSupport) bool { return f.Transport == media.TransportMKV }):
 		return matched, nil, "renderer does not advertise Matroska"
-	case len(shape.Program.Inputs) != 1 || s.attempt.Live() || shape.Program.Inputs[0].Fetching().Segmented:
+	case len(shape.Program.Inputs) != 1 || s.attempt.Program.Live() || shape.Program.Inputs[0].Fetching().Segmented:
 		return matched, nil, "Matroska remux needs one finite file input"
 	case len(text) == 0:
 		return matched, nil, "no matching text track supported by the remux"
@@ -81,4 +82,17 @@ func (s *preparation) logEmbedded(probe media.ProbeInfo, remuxed []media.Subtitl
 		slog.InfoContext(s.ctx, "embedded subtitle track", "index", track.Index, "codec", track.Codec,
 			"language", track.Language, "kind", track.Kind(), "delivery", delivery, "reason", reason)
 	}
+}
+
+// remuxedInto is the text tracks a delivery in into carries along, none but in Matroska.
+func (s *preparation) remuxedInto(into container.Format, probe media.ProbeInfo) []media.SubtitleTrack {
+	if len(s.remuxSubtitles) == 0 {
+		return nil
+	}
+	var tracks []media.SubtitleTrack
+	if into.ContentType == media.MKV {
+		tracks = s.remuxSubtitles
+	}
+	s.logEmbedded(probe, tracks, false, "Matroska output was unavailable for the selected playback envelope")
+	return tracks
 }

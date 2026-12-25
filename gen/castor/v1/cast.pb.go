@@ -1743,7 +1743,8 @@ type Cast struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Id    string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	// device has an empty id for a pinned target.
-	Device *Device     `protobuf:"bytes,2,opt,name=device,proto3" json:"device,omitempty"`
+	Device *Device `protobuf:"bytes,2,opt,name=device,proto3" json:"device,omitempty"`
+	// Listed sources omit request headers, which may carry a viewer's session.
 	Source *Source     `protobuf:"bytes,3,opt,name=source,proto3" json:"source,omitempty"`
 	Status *CastStatus `protobuf:"bytes,4,opt,name=status,proto3" json:"status,omitempty"`
 	// Android: the preferences of this cast, so its settings can be edited after reconnecting.
@@ -2232,11 +2233,12 @@ const file_castor_v1_cast_proto_rawDesc = "" +
 	"restartingB\x0e\n" +
 	"\x05state\x12\x05\xbaH\x02\b\x01\"0\n" +
 	"\x10RestartingStatus\x12\x1c\n" +
-	"\tautomatic\x18\x01 \x01(\bR\tautomatic\"Y\n" +
+	"\tautomatic\x18\x01 \x01(\bR\tautomatic\"\xd8\x01\n" +
 	"\x0fMeasuringStatus\x12\x18\n" +
 	"\astreams\x18\x01 \x01(\rR\astreams\x12\x1f\n" +
-	"\bcastable\x18\x02 \x01(\rH\x00R\bcastable\x88\x01\x01B\v\n" +
-	"\t_castable\"\xd4\x02\n" +
+	"\bcastable\x18\x02 \x01(\rH\x00R\bcastable\x88\x01\x01:}\xbaHz\x1ax\n" +
+	"\x12measuring.castable\x12,castable cannot exceed the number of streams\x1a4!has(this.castable) || this.castable <= this.streamsB\v\n" +
+	"\t_castable\"\xba\x03\n" +
 	"\rCastingStatus\x12\x18\n" +
 	"\astreams\x18\x01 \x01(\rR\astreams\x12\x1a\n" +
 	"\bcastable\x18\x02 \x01(\rR\bcastable\x12!\n" +
@@ -2245,7 +2247,8 @@ const file_castor_v1_cast_proto_rawDesc = "" +
 	"\bplayhead\x18\x05 \x01(\v2\x13.castor.v1.PlayheadR\bplayhead\x12&\n" +
 	"\x0eoptimized_live\x18\xe8\a \x01(\bR\roptimizedLive\x12.\n" +
 	"\x12automatic_restarts\x18\xe9\a \x01(\rR\x11automaticRestarts\x120\n" +
-	"\bhandover\x18\xea\a \x01(\v2\x13.castor.v1.HandoverR\bhandover\"j\n" +
+	"\bhandover\x18\xea\a \x01(\v2\x13.castor.v1.HandoverR\bhandover:d\xbaHa\x1a_\n" +
+	"\x10casting.castable\x12,castable cannot exceed the number of streams\x1a\x1dthis.castable <= this.streams\"j\n" +
 	"\bHandover\x12;\n" +
 	"\bfidelity\x18\x01 \x01(\x0e2\x13.castor.v1.FidelityB\n" +
 	"\xbaH\a\x82\x01\x04\x10\x01 \x00R\bfidelity\x12!\n" +
@@ -2274,12 +2277,13 @@ const file_castor_v1_cast_proto_rawDesc = "" +
 	"\x0fRestartResponse\"\x12\n" +
 	"\x10ListCastsRequest\":\n" +
 	"\x11ListCastsResponse\x12%\n" +
-	"\x05casts\x18\x01 \x03(\v2\x0f.castor.v1.CastR\x05casts\"\xd6\x01\n" +
-	"\x04Cast\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\x12)\n" +
-	"\x06device\x18\x02 \x01(\v2\x11.castor.v1.DeviceR\x06device\x12)\n" +
-	"\x06source\x18\x03 \x01(\v2\x11.castor.v1.SourceR\x06source\x12-\n" +
-	"\x06status\x18\x04 \x01(\v2\x15.castor.v1.CastStatusR\x06status\x129\n" +
+	"\x05casts\x18\x01 \x03(\v2\x0f.castor.v1.CastR\x05casts\"\xcb\x03\n" +
+	"\x04Cast\x12\x19\n" +
+	"\x02id\x18\x01 \x01(\tB\t\xbaH\x06r\x04\x10\x01(@R\x02id\x121\n" +
+	"\x06device\x18\x02 \x01(\v2\x11.castor.v1.DeviceB\x06\xbaH\x03\xc8\x01\x01R\x06device\x12\x82\x02\n" +
+	"\x06source\x18\x03 \x01(\v2\x11.castor.v1.SourceB\xd6\x01\xbaH\xd2\x01\xba\x01\xcb\x01\n" +
+	"\x13cast.source.headers\x12(listed streams must omit request headers\x1a\x89\x01(!has(this.stream) || size(this.stream.headers) == 0) && (!has(this.streams) || this.streams.streams.all(c, size(c.stream.headers) == 0))\xc8\x01\x01R\x06source\x125\n" +
+	"\x06status\x18\x04 \x01(\v2\x15.castor.v1.CastStatusB\x06\xbaH\x03\xc8\x01\x01R\x06status\x129\n" +
 	"\vpreferences\x18\xe8\a \x01(\v2\x16.castor.v1.PreferencesR\vpreferences\"2\n" +
 	"\fPauseRequest\x12\"\n" +
 	"\acast_id\x18\x01 \x01(\tB\t\xbaH\x06r\x04\x10\x01(@R\x06castId\"\x0f\n" +

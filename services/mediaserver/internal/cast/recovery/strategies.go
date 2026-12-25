@@ -90,7 +90,7 @@ var optimizeLive = strategy{
 	action: OptimizeLive,
 	apply: func(_ context.Context, c change) (Attempt, bool) {
 		a := c.attempt
-		if !c.intent.PreserveSource || a.OptimizedLive || !a.Live() {
+		if !c.intent.PreserveSource || a.OptimizedLive || !a.Program.Live() {
 			return a, false
 		}
 		a.OptimizedLive = true

@@ -9,12 +9,15 @@ import (
 	"time"
 
 	"github.com/stupside/castor/services/mediaserver/internal/cast/encoding"
+	"github.com/stupside/castor/services/mediaserver/internal/cast/execute/production"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/splice"
 	"github.com/stupside/castor/services/mediaserver/internal/media"
 	"github.com/stupside/castor/services/mediaserver/internal/source"
 )
 
 const (
+	cutAttempts = 4
+
 	// matchTolerance is how far apart two keyframes may lie to be the same picture of two rungs.
 	matchTolerance = 20 * time.Millisecond
 
@@ -64,14 +67,20 @@ func (sp stageSpec) begin(ctx, life context.Context, from *pull, offset func() i
 }
 
 // moveTo starts reading rung from a little before the next cut of the read being left, so that it has the keyframe to meet it at.
-func (sp stageSpec) moveTo(ctx, life context.Context, from *pull, offset func() int64, rung source.Rendition, ceiling media.Bitrate) (*change, error) {
+func (sp stageSpec) moveTo(
+	ctx, life context.Context,
+	from *pull,
+	offset func() int64,
+	rung source.Rendition,
+	ceiling media.Bitrate,
+) (*change, error) {
 	select {
 	case <-from.Done():
 		return nil, errors.New("the read is complete")
 	default:
 	}
 	waiting, cancel := context.WithTimeout(ctx, cutWait)
-	cut, err := from.index.Wait(waiting, offset()+cutMargin)
+	cut, err := from.index.Wait(waiting, offset()+production.CutMargin)
 	cancel()
 	if err != nil {
 		return nil, fmt.Errorf("finding a keyframe to cut at: %w", err)
@@ -90,7 +99,12 @@ func (sp stageSpec) moveTo(ctx, life context.Context, from *pull, offset func() 
 }
 
 // arrive waits for the rung's first keyframe and plans the encode over what it carries.
-func (sp stageSpec) arrive(ctx, life context.Context, from, to *pull, rung source.Rendition, ceiling media.Bitrate) (*change, error) {
+func (sp stageSpec) arrive(
+	ctx, life context.Context,
+	from, to *pull,
+	rung source.Rendition,
+	ceiling media.Bitrate,
+) (*change, error) {
 	waiting, cancel := context.WithTimeout(ctx, cutWait)
 	_, err := to.index.Wait(waiting, 0)
 	cancel()
@@ -126,7 +140,7 @@ func (c *change) cut(ctx context.Context, offset int64) (splice.Cut, *stage, err
 			// The rung is cut in at the picture, but not at the sound the one it replaces has already given the device.
 			var skip splice.Trimmer
 			if next, ok := c.from.index.SoundAfter(old.Offset); ok {
-				skip = spoolFraming().Trimmer(meet.Tables, next)
+				skip = encoding.SpoolFormat.Cuts.Trimmer(meet.Tables, next)
 			}
 			st, err := cutStage(ctx, c.life, c.to, c.spec, c.opts, meet, skip)
 			return old, st, err

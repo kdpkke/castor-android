@@ -1,8 +1,7 @@
 package execute
 
 import (
-	"bufio"
-	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/stupside/castor/services/mediaserver/internal/cast/encoding"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/encoding/codec"
+	"github.com/stupside/castor/services/mediaserver/internal/cast/execute/production"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/splice"
 	"github.com/stupside/castor/services/mediaserver/internal/media"
 )
@@ -20,11 +20,7 @@ import (
 // cast again in software, which hands a DLNA TV a new stream to reload. As Android 2.0 did, the chain carries the
 // delivery on instead: a software encoder is cut in at the last keyframe before the last picture the device was
 // handed, makes only the pictures after it and the sound after the last sound handed, and its output follows the
-// failed one's in the same MPEG-TS stream, aligned to the next packet. Only a chain writing MPEG-TS is carried on,
-// since only that stream is scanned for what the device was handed.
-
-// tsPacket is the unit an MPEG-TS stream is read in, which the output carried on after a failed encoder is aligned to.
-const tsPacket = 188
+// failed one's in the same stream, which the chain's joiner hands on in whole packets only.
 
 // hangPoll is how often a chain's encoder is looked at for silence.
 const hangPoll = 250 * time.Millisecond
@@ -38,7 +34,7 @@ var errChainHung = errors.New("the hardware encoder made nothing while its input
 
 // carryState is what of a stage's output the delivery took, and how the stage ended.
 type carryState struct {
-	// scan reads the stage's output for what opens in it; nil where the chain does not write MPEG-TS.
+	// scan reads the stage's output for what opens in it; nil where the chain's container cannot be cut.
 	scan splice.Scanner
 	// from is where the stage's picture begins on the read's clock.
 	from              time.Duration
@@ -57,8 +53,8 @@ type carryState struct {
 
 func newCarried(opts encoding.EncodeOptions) *carryState {
 	c := &carryState{}
-	if opts.Format.ContentType == media.MPEGTS {
-		c.scan = spoolFraming().Scanner()
+	if cuts := opts.Format.Cuts; cuts != nil {
+		c.scan = cuts.Scanner()
 	}
 	return c
 }
@@ -80,7 +76,9 @@ func (c *carryState) saw(p []byte) {
 
 // reap is how the stage's encoder ended, waited for once.
 func (st *stage) reap(ctx context.Context) error {
-	st.carry.reaped.Do(func() { st.carry.err = encoderResult(ctx, st.proc, onHardware(st.opts.Video), true) })
+	st.carry.reaped.Do(func() {
+		st.carry.err = production.Result(ctx, st.proc, production.HardwareEncoder(st.opts.Video), true)
+	})
 	return st.carry.err
 }
 
@@ -100,29 +98,38 @@ func (st *stage) result(ctx context.Context) error {
 
 // carryable is a stage a failed encoder can be carried on from: a hardware picture in a scanned stream, with software to plan.
 func (f *stages) carryable(st *stage) bool {
-	return st.carry.scan != nil && onHardware(st.opts.Video) && f.spec.soft != nil
+	return st.carry.scan != nil && production.HardwareEncoder(st.opts.Video) != "" && f.spec.soft != nil
 }
 
 // carryOn cuts a software encoder in where the failed hardware one left the device, so the device goes on with one
 // stream; failure is a hung stage's own, for a delivery that could not carry it on.
 func (f *stages) carryOn(failed *stage) (bool, error) {
 	hung := failed.carry.hung.Load()
+	name := production.HardwareEncoder(failed.opts.Video)
 	var failure error
 	if hung {
-		failure = &encoderFailed{err: errChainHung, hardware: true, lines: failed.proc.Evidence().Lines}
+		failure = &production.Failure{Err: errChainHung, Hardware: name, Lines: failed.proc.Evidence().Lines}
 	}
 	if !f.carryable(failed) {
 		return false, failure
 	}
+	crashed := false
 	if !hung {
 		failure = failed.reap(f.ctx)
-		if _, own := errors.AsType[*encoderFailed](failure); !own {
+		own, ok := errors.AsType[*production.Failure](failure)
+		if !ok {
 			return false, nil
 		}
+		crashed = own.Crashed
+	}
+	if hung || crashed {
+		// The cast goes on, so no attempt's end tells later casts to leave this encoder out.
+		d := diagnosis{}
+		d.record(name, failure)
+		d.retire(f.ctx, f.spec.pool)
 	}
 	f.switching.Lock()
 	defer f.switching.Unlock()
-	name := failed.opts.Video.Name()
 	// The picture the device was handed last may have been cut short, so it is made again.
 	from := failed.carry.from
 	if failed.carry.pictured {
@@ -147,7 +154,7 @@ func (f *stages) carryOn(failed *stage) (bool, error) {
 	}
 	var skip splice.Trimmer
 	if failed.carry.sounded {
-		skip = spoolFraming().Trimmer(cut.Tables, failed.carry.sound+time.Nanosecond)
+		skip = encoding.SpoolFormat.Cuts.Trimmer(cut.Tables, failed.carry.sound+time.Nanosecond)
 	}
 	next, err := cutStage(f.ctx, f.ctx, failed.src, f.spec, opts, cut, skip)
 	if err != nil {
@@ -155,21 +162,16 @@ func (f *stages) carryOn(failed *stage) (bool, error) {
 		return false, failure
 	}
 	next.carry.from = from
-	pad := (tsPacket - failed.passed%tsPacket) % tsPacket
 	f.mu.Lock()
 	superseded := f.next
 	f.next = next
 	failed.carry.replaced = true
-	// What the failed encoder left of its last packet is filled out, then the software encoder takes over.
-	failed.out = bufio.NewReader(bytes.NewReader(bytes.Repeat([]byte{0xff}, int(pad))))
 	f.mu.Unlock()
 	if superseded != nil {
 		// Planned with the encoder that failed.
 		f.discard(superseded)
 	}
-	if f.spec.retire != nil && (hung || crashed(failure)) {
-		f.spec.retire(f.ctx, failure)
-	}
+	f.advance()
 	slog.WarnContext(f.ctx, "the hardware encoder failed, so the delivery carries on in software", "encoder", name, "from", from.Round(time.Millisecond), "error", failure)
 	return true, nil
 }
@@ -194,7 +196,7 @@ func (f *stages) watchHang(ctx context.Context) {
 		if cur != watched {
 			watched, quiet = cur, 0
 		}
-		if !f.carryable(cur) || !cur.carry.took.Load() || cur.carry.hung.Load() || !cur.made.waiting() || !cur.in.Behind() {
+		if !f.carryable(cur) || !cur.carry.took.Load() || cur.carry.hung.Load() || !cur.made.Waiting() || !cur.in.Behind() {
 			quiet = 0
 			continue
 		}
@@ -203,5 +205,18 @@ func (f *stages) watchHang(ctx context.Context) {
 			slog.WarnContext(ctx, "the hardware encoder made nothing while its input waited, so it is stopped", "encoder", cur.opts.Video.Name(), "waited", quiet)
 			cur.kill()
 		}
+	}
+}
+
+// softPlan is the plan of a chain's stages with hardware left out, nil where the host carries none on.
+func (s *preparation) softPlan(opts encodePlan) func(*pull, media.Bitrate) (encoding.EncodeOptions, error) {
+	if !s.CarryOn {
+		return nil
+	}
+	software := *s
+	software.attempt.Software = true
+	plan := software.stagePlan(opts)
+	return func(src *pull, ceiling media.Bitrate) (encoding.EncodeOptions, error) {
+		return plan(src, cmp.Or(ceiling, s.MaxBitrate))
 	}
 }

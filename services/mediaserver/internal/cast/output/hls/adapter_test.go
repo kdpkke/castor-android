@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/stupside/castor/services/mediaserver/internal/cast/output"
+	"github.com/stupside/castor/services/mediaserver/internal/cast/playback"
 	"github.com/stupside/castor/services/mediaserver/internal/media"
 	"github.com/stupside/castor/services/mediaserver/internal/subtitle"
 )
@@ -42,5 +43,17 @@ func TestFiniteHLSKeepsEarlierSegmentsAvailableForSeeking(t *testing.T) {
 	}
 	if pace := plan.Pace(false); pace.Realtime != 0 {
 		t.Fatalf("finite remux is paced as a rolling live window: %+v", pace)
+	}
+}
+
+func TestPlaylistDescribesItsOwnSegmentsAndCaptions(t *testing.T) {
+	for _, cues := range []*output.Captions{nil, {Cues: &subtitle.Cues{}}} {
+		plan := hlsPlan{captions: cues}
+		for _, timeline := range []playback.Timeline{{}, playback.Live(), playback.Finite(time.Hour)} {
+			want := playback.Playlist{Timeline: timeline, Segments: media.MP4, EmbeddedCaptions: cues != nil}
+			if got := plan.Stream(timeline, false); got != want {
+				t.Errorf("playlist = %+v, want %+v", got, want)
+			}
+		}
 	}
 }

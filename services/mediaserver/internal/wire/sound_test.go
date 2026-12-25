@@ -30,7 +30,7 @@ func TestASpeakersSoundOnlyFormatsCrossTheWire(t *testing.T) {
 		if f.Transport != tt.transport || f.Audio.Codec != tt.sound || f.Video.Codec != "" {
 			t.Errorf("%v reached the server as %+v, want %v carrying %s alone", tt.container, f, tt.transport, tt.sound)
 		}
-		if got := Container(f.Transport.ContentType()); got != tt.named {
+		if got := Container[mediav1.Container](f.Transport.ContentType()); got != tt.named {
 			t.Errorf("%s is named %v on the wire, want %v", f.Transport.ContentType(), got, tt.named)
 		}
 	}

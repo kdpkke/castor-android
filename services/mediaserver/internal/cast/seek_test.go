@@ -11,7 +11,7 @@ import (
 	mediav1 "github.com/stupside/castor/gen/castor/media/v1"
 	castorv1 "github.com/stupside/castor/gen/castor/v1"
 	"github.com/stupside/castor/internal/latest"
-	"github.com/stupside/castor/services/mediaserver/internal/cast/execute"
+	"github.com/stupside/castor/services/mediaserver/internal/cast/playback"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/recovery"
 	"github.com/stupside/castor/services/mediaserver/internal/lend"
 	"github.com/stupside/castor/services/mediaserver/internal/media"
@@ -44,7 +44,7 @@ func TestASeekMovesTheOriginalFileOnTheDeviceAndPreparesAnyOtherStreamAgain(t *t
 		ctx := t.Context()
 		at := &url.URL{Scheme: "http", Host: "castor"}
 
-		_ = d.Play(ctx, execute.Playback{URL: at, Stream: execute.Source{ContentType: media.MP4, Runtime: time.Hour}})
+		_ = d.Play(ctx, playback.Request{URL: at, Stream: playback.Source{ContentType: media.MP4, Timeline: playback.Finite(time.Hour)}})
 		if err := c.seek(ctx, 20*time.Minute); err != nil {
 			t.Fatal(err)
 		}
@@ -52,7 +52,7 @@ func TestASeekMovesTheOriginalFileOnTheDeviceAndPreparesAnyOtherStreamAgain(t *t
 			t.Errorf("the device sought %v and %d attempts were asked to move, want the device at 20m and none", got, len(c.seeks))
 		}
 
-		_ = d.Play(ctx, execute.Playback{URL: at, Stream: execute.Served{ContentType: media.MPEGTS}})
+		_ = d.Play(ctx, playback.Request{URL: at, Stream: playback.Progressive(media.MPEGTS, playback.Timeline{}, false)})
 		moved := make(chan time.Duration, 1)
 		go func() {
 			s := <-c.seeks
@@ -113,7 +113,7 @@ func TestACastPreparedAgainFromASeekShowsWhereTheViewerMovedItUntilTheDeviceSays
 		ctx := t.Context()
 		at := &url.URL{Scheme: "http", Host: "castor"}
 
-		_ = d.Play(ctx, execute.Playback{URL: at, Stream: execute.Served{ContentType: media.MPEGTS, Runtime: &execute.Runtime{Length: time.Hour}}})
+		_ = d.Play(ctx, playback.Request{URL: at, Stream: playback.Progressive(media.MPEGTS, playback.Finite(time.Hour), false)})
 		d.Position(ctx)
 		if err := c.seek(ctx, 5*time.Minute); err != nil {
 			t.Fatal(err)
@@ -126,7 +126,7 @@ func TestACastPreparedAgainFromASeekShowsWhereTheViewerMovedItUntilTheDeviceSays
 		if h := head(); h.GetPosition().AsDuration() != 5*time.Minute {
 			t.Errorf("the device's position in the stream it was moved off moved the playhead to %v, want 5m", h.GetPosition().AsDuration())
 		}
-		_ = d.Play(ctx, execute.Playback{URL: at, Stream: execute.Served{ContentType: media.MPEGTS, Runtime: &execute.Runtime{Length: 55 * time.Minute}}, Begins: 5 * time.Minute})
+		_ = d.Play(ctx, playback.Request{URL: at, Stream: playback.Progressive(media.MPEGTS, playback.Finite(55*time.Minute), false), Begins: 5 * time.Minute})
 		d.Position(ctx)
 		if h := head(); h.GetPosition().AsDuration() != 5*time.Minute+30*time.Second || h.GetDuration().AsDuration() != time.Hour {
 			t.Errorf("the device handed the stream from 5m and 30s into it shows %v, want 5m30s of the hour", h)

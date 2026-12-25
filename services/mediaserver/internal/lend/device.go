@@ -9,15 +9,14 @@ import (
 	"sync"
 	"time"
 
-	"google.golang.org/protobuf/types/known/durationpb"
-
 	mediav1 "github.com/stupside/castor/gen/castor/media/v1"
 	castorv1 "github.com/stupside/castor/gen/castor/v1"
 	"github.com/stupside/castor/internal/machine"
-	"github.com/stupside/castor/services/mediaserver/internal/cast/execute"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/health"
+	"github.com/stupside/castor/services/mediaserver/internal/cast/playback"
 	"github.com/stupside/castor/services/mediaserver/internal/media"
 	"github.com/stupside/castor/services/mediaserver/internal/wire"
+	"google.golang.org/protobuf/types/known/durationpb"
 )
 
 // ErrNotPlaying refuses castor's own pause, or a seek, before the device took a stream.
@@ -31,9 +30,8 @@ type Holder uint8
 
 const (
 	Castor Holder = 1 << iota
+	// Viewer owns a user pause, whether requested through Castor or the remote.
 	Viewer
-	// deviceRemote is the device's own remote, which holds it while the device says it is paused with no one else holding it.
-	deviceRemote
 )
 
 // deviceState is what the lent device is doing, as the last stream handed and the last hold left it.
@@ -89,11 +87,12 @@ type Device struct {
 	// moves is held exactly while holders is not empty; only handStream, leaveStream and hold change either.
 	moves   *machine.Machine[deviceState, deviceEvent]
 	holders Holder
-	// changes counts each stream handed and each press; what the device said when asked before one is dropped.
-	changes         int
-	begins, runtime time.Duration
-	at              time.Duration
-	// original is a stream the device fetches as the source's own file, which it seeks itself.
+	// Position calls overlap. A command invalidates all outstanding readings,
+	// and a newer accepted reading invalidates earlier ones.
+	requested, accepted uint64
+	begins, runtime     time.Duration
+	at                  time.Duration
+	// original is a stream the device fetches as the source's own file, which it seeks itself (Android extension).
 	original bool
 	// askedAt is the last time anyone asked where the device plays, saidAt the last it answered.
 	askedAt, saidAt time.Time
@@ -106,7 +105,7 @@ type Device struct {
 	pauseless bool
 }
 
-var _ execute.Device = (*Device)(nil)
+var _ playback.Device = (*Device)(nil)
 
 // NewDevice plays on the device at the end of line, telling heard where it plays in the whole media, and
 // unpaused when the viewer's pause, held for the stream castor handed next, is one the device cannot make.
@@ -115,8 +114,13 @@ func NewDevice(line *Line, caps media.Capabilities, left func(), heard func(*cas
 }
 
 // Play points the device at a stream, which plays whatever pause came before.
-func (d *Device) Play(ctx context.Context, p execute.Playback) error {
-	err := d.done(ctx, &mediav1.DeviceCommand_Call{Operation: &mediav1.DeviceCommand_Call_Play{Play: played(p)}})
+func (d *Device) Play(ctx context.Context, p playback.Request) error {
+	play, err := played(p)
+	if err != nil {
+		return err
+	}
+
+	err = d.done(ctx, &mediav1.DeviceCommand_Call{Operation: &mediav1.DeviceCommand_Call_Play{Play: play}})
 	if errors.Is(err, ErrLenderLeft) {
 		// No attempt reaches a device whose lender has left, so recovery tries none.
 		d.left()
@@ -127,9 +131,9 @@ func (d *Device) Play(ctx context.Context, p execute.Playback) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.handStream(ctx)
-	d.changes++
+	d.accepted = d.requested
 	d.begins, d.runtime, d.saidAt = p.Begins, p.Stream.Length(), time.Time{}
-	_, d.original = p.Stream.(execute.Source)
+	_, d.original = p.Stream.(playback.Source)
 	if pressed := d.pressed; pressed != nil {
 		d.pressed = nil
 		// The viewer's press is newer than the stream it waited for, so it holds the stream that came.
@@ -138,7 +142,7 @@ func (d *Device) Play(ctx context.Context, p execute.Playback) error {
 			slog.InfoContext(ctx, "the viewer's pause, pressed while the device had no stream, is pressed on the stream handed", "error", err)
 			switch {
 			case err == nil:
-				d.changes++
+				d.accepted = d.requested
 				d.hold(ctx, Viewer)
 			case errors.Is(err, media.ErrUnsupported):
 				d.pauseless = true
@@ -150,51 +154,60 @@ func (d *Device) Play(ctx context.Context, p execute.Playback) error {
 	return nil
 }
 
-func played(p execute.Playback) *mediav1.DeviceCommand_Play {
+func played(p playback.Request) (*mediav1.DeviceCommand_Play, error) {
 	play := &mediav1.DeviceCommand_Play{Url: p.URL.String()}
 	for _, c := range p.Captions {
 		play.Captions = append(play.Captions, wire.Caption(c, c.URL))
 	}
 	switch s := p.Stream.(type) {
-	case execute.Source:
-		source := &mediav1.DeviceCommand_Play_Source{Container: wire.Container(s.ContentType), Direct: s.Direct}
+	case playback.Source:
+		source := &mediav1.DeviceCommand_Play_Source{
+			Container: wire.Container[mediav1.Container](s.ContentType),
+			Direct:    s.Direct,
+		}
 		if s.ResumeAt > 0 {
 			source.ResumeAt = durationpb.New(s.ResumeAt)
 		}
 		switch {
-		case s.Live:
+		case s.IsLive():
 			source.Length = &mediav1.DeviceCommand_Play_Source_Live{Live: &mediav1.DeviceCommand_Play_Live{}}
-		case s.Runtime > 0:
-			source.Length = &mediav1.DeviceCommand_Play_Source_Duration{Duration: durationpb.New(s.Runtime)}
+		case s.Length() > 0:
+			source.Length = &mediav1.DeviceCommand_Play_Source_Duration{Duration: durationpb.New(s.Length())}
 		}
 		play.Stream = &mediav1.DeviceCommand_Play_Source_{Source: source}
-	case execute.Served:
-		served := &mediav1.DeviceCommand_Play_Progressive{Container: wire.Container(s.ContentType)}
+	case playback.Served:
+		served := &mediav1.DeviceCommand_Play_Progressive{
+			Container: wire.Container[mediav1.DeviceCommand_Play_Progressive_Container](s.ContentType),
+		}
 		switch {
-		case s.Live:
+		case s.IsLive():
 			served.Timeline = &mediav1.DeviceCommand_Play_Progressive_Live{Live: &mediav1.DeviceCommand_Play_Live{}}
-		case s.Runtime != nil:
-			runtime := &mediav1.DeviceCommand_Play_Runtime{Duration: durationpb.New(s.Runtime.Length), Seek: mediav1.DeviceCommand_Play_Runtime_SEEK_START}
-			if s.Runtime.TimeSeek {
+		case s.Length() > 0:
+			runtime := &mediav1.DeviceCommand_Play_Runtime{Duration: durationpb.New(s.Length()), Seek: mediav1.DeviceCommand_Play_Runtime_SEEK_START}
+			if s.TimeSeek() {
 				runtime.Seek = mediav1.DeviceCommand_Play_Runtime_SEEK_TIME
 			}
 			served.Timeline = &mediav1.DeviceCommand_Play_Progressive_Runtime{Runtime: runtime}
 		}
 		play.Stream = &mediav1.DeviceCommand_Play_Progressive_{Progressive: served}
-	case execute.Playlist:
-		playlist := &mediav1.DeviceCommand_Play_Playlist{Segments: wire.Container(s.Segments)}
+	case playback.Playlist:
+		playlist := &mediav1.DeviceCommand_Play_Playlist{
+			Segments: wire.Container[mediav1.DeviceCommand_Play_Playlist_Container](s.Segments),
+		}
 		switch {
-		case s.Live:
+		case s.IsLive():
 			playlist.Length = &mediav1.DeviceCommand_Play_Playlist_Live{Live: &mediav1.DeviceCommand_Play_Live{}}
-		case s.Runtime > 0:
-			playlist.Length = &mediav1.DeviceCommand_Play_Playlist_Duration{Duration: durationpb.New(s.Runtime)}
+		case s.Length() > 0:
+			playlist.Length = &mediav1.DeviceCommand_Play_Playlist_Duration{Duration: durationpb.New(s.Length())}
 		}
 		if s.EmbeddedCaptions {
 			playlist.EmbeddedCaptions = &mediav1.DeviceCommand_Play_EmbeddedCaptions{}
 		}
 		play.Stream = &mediav1.DeviceCommand_Play_Playlist_{Playlist: playlist}
+	default:
+		return nil, errors.New("unsupported playback stream")
 	}
-	return play
+	return play, nil
 }
 
 // AwaitEnd waits for the device's end; once its lender has left, the cast's deliveries decide it.
@@ -212,7 +225,7 @@ func (d *Device) Reload(at time.Duration) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.leaveStream()
-	d.changes++
+	d.accepted = d.requested
 	d.begins, d.at, d.saidAt = at, 0, time.Time{}
 }
 
@@ -293,10 +306,6 @@ func (d *Device) Hold(ctx context.Context, by Holder, held bool) error {
 	if held {
 		holders |= by
 	}
-	// The viewer's resume ends their pause wherever they pressed it.
-	if by == Viewer && !held {
-		holders &^= deviceRemote
-	}
 	if pause := holders != 0; pause != (d.holders != 0) {
 		if pause && d.pauseless {
 			return errPauseless
@@ -305,7 +314,7 @@ func (d *Device) Hold(ctx context.Context, by Holder, held bool) error {
 			d.pauseless = d.pauseless || pause && errors.Is(err, media.ErrUnsupported)
 			return err
 		}
-		d.changes++
+		d.accepted = d.requested
 	}
 	d.hold(ctx, holders)
 	d.publish()
@@ -322,7 +331,8 @@ func press(pause bool) *mediav1.DeviceCommand_Call {
 
 func (d *Device) Position(ctx context.Context) (at time.Duration, paused, ok bool) {
 	d.mu.Lock()
-	changes := d.changes
+	d.requested++
+	request := d.requested
 	d.askedAt = time.Now()
 	d.mu.Unlock()
 	a, err := d.line.Call(ctx, &mediav1.DeviceCommand_Call{Operation: &mediav1.DeviceCommand_Call_Position{Position: &mediav1.DeviceCommand_Position{}}})
@@ -333,24 +343,28 @@ func (d *Device) Position(ctx context.Context) (at time.Duration, paused, ok boo
 	at, paused = p.GetAt().AsDuration(), p.GetPaused()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.changes != changes || !d.streaming() {
+	if request <= d.accepted || !d.streaming() {
 		return 0, false, false
 	}
-	d.at, d.saidAt = at, time.Now()
+	d.accepted = request
+
 	switch {
-	case !paused && d.holders&deviceRemote != 0:
-		// The viewer played on from the device's own remote, ending their pause; castor's, which no press made, is pressed now.
-		holders := d.holders &^ (deviceRemote | Viewer)
-		if holders != 0 && d.done(ctx, press(true)) == nil {
-			d.changes++
-			paused = true
-		} else {
-			holders = 0
+	case paused && d.holders == 0:
+		d.hold(ctx, Viewer)
+	case !paused && d.holders&Castor != 0:
+		// The viewer resumed, but buffering still requires a pause. Keep
+		// that hold on failure so the next observation can retry it.
+		d.hold(ctx, Castor)
+		if err := d.done(ctx, press(true)); err != nil {
+			return 0, false, false
 		}
-		d.hold(ctx, holders)
-	case d.holders == 0 && paused:
-		d.hold(ctx, deviceRemote)
+		d.accepted = d.requested
+		paused = true
+	case !paused && d.holders == Viewer:
+		d.hold(ctx, 0)
 	}
+
+	d.at, d.saidAt = at, time.Now()
 	d.publish()
 	return at, paused, true
 }
@@ -372,7 +386,7 @@ func (d *Device) Seek(ctx context.Context, at time.Duration) error {
 		return err
 	}
 	// What the device said before it moved is no longer where it plays.
-	d.changes++
+	d.accepted = d.requested
 	d.at, d.saidAt = within, time.Now()
 	d.publish()
 	return nil

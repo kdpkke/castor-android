@@ -4,9 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"sync"
 	"time"
 
+	"github.com/stupside/castor/services/mediaserver/internal/cast/execute/attempt"
+	"github.com/stupside/castor/services/mediaserver/internal/cast/execute/production"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/health"
+	"github.com/stupside/castor/services/mediaserver/internal/cast/playback"
 	"github.com/stupside/castor/services/mediaserver/internal/media"
 )
 
@@ -37,7 +42,7 @@ func awaitArtifact(ctx context.Context, d delivery) error {
 // wedgedOn types a wedged verdict as the failure of the encode making the delivery when it wedged.
 func wedgedOn(err error, d delivery) error {
 	if f, ok := errors.AsType[*health.Fault](err); ok && f.Kind == health.Wedged {
-		return &encoderFailed{err: err, hardware: d.output.onHardware(), lines: d.output.Evidence()}
+		return &production.Failure{Err: err, Hardware: d.output.HardwareEncoder(), Lines: d.output.Evidence()}
 	}
 	return err
 }
@@ -51,17 +56,39 @@ func readMonitor(reader *pull, m health.Monitor) health.Monitor {
 }
 
 // playingMonitor judges a buffered cast by its read and encoder, and one reading its source by its encoder.
-func playingMonitor(f feed, d delivery, aud health.Audience, maxBitrate media.Bitrate, climb time.Duration, dev Device) health.Monitor {
-	m := health.Monitor{Subject: "the playing cast", Phase: health.Playing, Audience: aud, Playhead: dev, Published: d.sink.Artifact().Published, Served: d.output, Fed: d.output.Fed, Switchable: d.rate != nil, MaxBitrate: maxBitrate, Asked: maxBitrate, Climb: climb}
+func playingMonitor(
+	f feed,
+	d delivery,
+	aud health.Audience,
+	maxBitrate media.Bitrate,
+	climb time.Duration,
+	dev playback.Device,
+) health.Monitor {
+	m := health.Monitor{
+		Subject:    "the playing cast",
+		Phase:      health.Playing,
+		Audience:   aud,
+		Playhead:   dev,
+		Published:  d.sink.Artifact().Published,
+		Served:     d.output,
+		Fed:        d.output.Fed,
+		Switchable: d.rate != nil,
+		MaxBitrate: maxBitrate,
+		Asked:      maxBitrate,
+		Climb:      climb,
+	}
+
 	if d.rate != nil {
 		// A watch begun again after a seek starts from the rate the delivery was changed to, not the cast's own.
 		m.Asked = d.rate.Ceiling()
 	}
+
 	if f.buffered != nil {
 		// Only a read that can get ahead of the device is worth holding the device for.
 		m.Holdable = !f.buffered.live
 		return readMonitor(f.buffered.reader, m)
 	}
+
 	m.Producer, m.Telemetry = d.output, d.output
 	m.Landed = d.sink.Artifact().Landed
 	return m
@@ -115,4 +142,110 @@ func observeHealth(ctx context.Context, observer *health.Observer, device playba
 			return err
 		}
 	}
+}
+
+// watchProduction watches what makes the delivery anew, until it ends or the device seeks.
+func (c *coordinator) watchProduction() {
+	d := c.ready.local()
+	if d == nil {
+		return
+	}
+	c.made, c.unmade = context.WithCancelCause(c.ctx)
+	made := c.made
+	c.launchUntil(made, attempt.Failed, func() error { return ended(made, d.output) })
+	if f := c.ready.feed; f.buffered != nil && d.output != f.buffered.reader {
+		c.launchUntil(made, attempt.Failed, func() error { return ended(made, f.buffered.reader) })
+	}
+}
+
+// ended says how what makes p ended, nothing where made ended first.
+func ended(made context.Context, p producer) error {
+	if madeDone(made, p) == nil {
+		return nil
+	}
+	return p.Err()
+}
+
+// madeDone is p's Done once what makes p ended, followed through changes of rate or rung; nil once made ends first.
+func madeDone(made context.Context, p producer) <-chan struct{} {
+	for done := p.Done(); ; done = p.Done() {
+		select {
+		case <-done:
+			if p.Done() == done {
+				return done
+			}
+		case <-made.Done():
+			return nil
+		}
+	}
+}
+
+func (c *coordinator) observePlayback() {
+	c.awaitEnd()
+	if d := c.ready.local(); d != nil {
+		c.settle(d)
+		c.watchHealth(d)
+		c.watchSeeks(d)
+	}
+}
+
+// settle waits for the device to take the whole of what is made, once it is made.
+func (c *coordinator) settle(d *delivery) {
+	made := c.made
+	c.launchUntil(made, attempt.DeliverySettled, func() error {
+		watching, stop := context.WithCancel(made)
+		produced := make(chan struct{})
+		var watch sync.WaitGroup
+		watch.Go(func() {
+			if madeDone(watching, d.output) != nil {
+				close(produced)
+			}
+		})
+		err := d.sink.Wait(made, produced)
+		// A sink can return before the producer finishes.
+		stop()
+		watch.Wait()
+		return err
+	})
+}
+
+// watchHealth judges the playing cast until nothing is left to judge.
+func (c *coordinator) watchHealth(d *delivery) {
+	aud := d.sink.Audience()
+	if aud == nil {
+		return
+	}
+	observer := health.Observe(playingMonitor(c.ready.feed, *d, aud, c.maxBitrate, c.climb, c.head()))
+	c.observer = observer
+	watching, stop := context.WithCancelCause(c.ctx)
+	c.stopHealth = stop
+	c.launchUntil(watching, attempt.Failed, func() error { return wedgedOn(observeHealth(watching, observer, c.device, d.rate), *d) })
+}
+
+func (c *coordinator) watchSeeks(d *delivery) {
+	if d.sought == nil {
+		return
+	}
+	c.launch(attempt.DeliverySought, func() error {
+		select {
+		case <-d.sought:
+		case <-c.ctx.Done():
+		}
+		return nil
+	})
+}
+
+// sought watches the delivery made anew from where the device asked, the device being no longer let play out what it held.
+func (c *coordinator) sought() {
+	d := c.ready.local()
+	c.unmade(errSuperseded)
+	c.operations = slices.DeleteFunc(c.operations, (*operation).finishedBeforeSeek)
+	c.watchProduction()
+	c.settle(d)
+	if c.stopDrain != nil {
+		c.stopDrain(errSuperseded)
+		c.stopDrain = nil
+		c.watchHealth(d)
+	}
+	c.watchSeeks(d)
 }
