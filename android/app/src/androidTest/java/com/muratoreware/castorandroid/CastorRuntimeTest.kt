@@ -634,9 +634,12 @@ class CastorRuntimeTest {
               activity.onActivity {
                 assertSame(running, ViewModelProvider(it)[MainScreenViewModel::class.java])
               }
-              // Let the recreated activity rebind while the receiver continues reading media.
+              // Let the recreated activity rebind while the receiver continues reading media. On a slow
+              // phone the receiver may have read it all by now: then no more bytes will come.
               val before = receivedBytes.get()
-              withTimeout(5000) { while (receivedBytes.get() <= before) delay(50) }
+              withTimeout(5000) {
+                while (receivedBytes.get() <= before && !exhausted.get()) delay(50)
+              }
               withContext(Dispatchers.Main) {
                 assertEquals(id, running.uiState.value.castId)
                 assertEquals(CastPhase.Casting, running.uiState.value.phase)
