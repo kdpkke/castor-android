@@ -132,9 +132,10 @@ Gecko's exact native revision `240969af5975604545e2a230c17bcb3868808f45`.
 
 ## Updating the browser
 
-The **Browser updates** workflow looks for a newer GeckoView on Monday, uBlock
-Origin on Wednesday and AdGuard on Friday; **Actions → Browser updates → Run
-workflow** does it at once. `android/scripts/browser_update.py` asks Mozilla for
+The **Browser updates** workflow looks for a newer GeckoView, uBlock Origin and
+AdGuard every Monday, one after the other in the same run; **Actions → Browser
+updates → Run workflow** does it at once. One that fails does not hold back the
+rest. `android/scripts/browser_update.py` asks Mozilla for
 the newest version, checks the package against its published checksum, name and
 version, and changes the pin, this page and `NOTICE.txt` together. A blocker waits
 until its source has a tag, which its license needs.

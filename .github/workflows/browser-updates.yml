@@ -1,18 +1,9 @@
 name: Browser updates
 
 on:
-  # One component a night, so that each has a validation and a pull request of its own.
   schedule:
-    - cron: '23 1 * * 1' # GeckoView
-    - cron: '23 1 * * 3' # uBlock Origin
-    - cron: '23 1 * * 5' # AdGuard
+    - cron: '23 1 * * 1'
   workflow_dispatch:
-    inputs:
-      component:
-        description: What to update
-        required: true
-        type: choice
-        options: [geckoview, ublock-origin, adguard]
 
 permissions:
   contents: read
@@ -21,68 +12,19 @@ concurrency:
   group: browser-updates
   cancel-in-progress: false
 
-env:
-  COMPONENT: >-
-    ${{ inputs.component
-    || github.event.schedule == '23 1 * * 1' && 'geckoview'
-    || github.event.schedule == '23 1 * * 3' && 'ublock-origin'
-    || 'adguard' }}
-
 jobs:
-  prepare:
+  update:
     if: github.repository == 'kdpkke/castor-android' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # One after the other: main advances only to the exact tested commit, so each starts from what the one before left.
+    # One that fails does not hold back the rest.
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        component: [geckoview, ublock-origin, adguard]
     permissions:
       contents: write
       pull-requests: write
-    outputs:
-      ready: ${{ steps.update.outputs.ready }}
-      head: ${{ steps.update.outputs.head }}
-      base: ${{ steps.update.outputs.base }}
-      pr: ${{ steps.update.outputs.pr }}
-      automatic: ${{ steps.update.outputs.automatic }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: main
-          persist-credentials: false
-      - name: Propose the newest version
-        id: update
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          gh auth setup-git
-          python3 android/scripts/browser_update.py prepare "$COMPONENT"
-
-  validate:
-    needs: prepare
-    if: needs.prepare.outputs.ready == 'true'
-    uses: ./.github/workflows/android-ci.yml
+    uses: ./.github/workflows/_browser-update.yml
     with:
-      ref: ${{ needs.prepare.outputs.head }}
-
-  integrate:
-    needs: [prepare, validate]
-    if: needs.prepare.outputs.automatic == 'true'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      pull-requests: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: main
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Advance main only to the validated commit
-        env:
-          GH_TOKEN: ${{ github.token }}
-          UPDATE_HEAD: ${{ needs.prepare.outputs.head }}
-          UPDATE_BASE: ${{ needs.prepare.outputs.base }}
-          UPDATE_PR: ${{ needs.prepare.outputs.pr }}
-        run: |
-          gh auth setup-git
-          python3 android/scripts/browser_update.py complete "$COMPONENT" --head "$UPDATE_HEAD" --base "$UPDATE_BASE" --pr "$UPDATE_PR"
+      component: ${{ matrix.component }}
