@@ -1,6 +1,6 @@
 {
   "repository": "stupside/castor",
-  "tag": "v2.5.0",
-  "commit": "00ce169dc09004e4cdecf4b86d3aa99523d32701",
-  "integrationBase": "47fcf56eb28ebeda16ccaaf69eed63d9ee61d4ad"
+  "tag": "v2.6.1",
+  "commit": "c2c03280306bff4e6e4002755a9e56c4e11ce47b",
+  "integrationBase": "c2c03280306bff4e6e4002755a9e56c4e11ce47b"
 }

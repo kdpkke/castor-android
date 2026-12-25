@@ -6,15 +6,40 @@ Upstream: https://github.com/stupside/castor. Android: https://github.com/kdpkke
 
 `android/`, `cmd/castor-android`, the two Android workflow files and the root `README.md`, `ARCHITECTURE.md`, `CONTRIBUTING.md` and `SECURITY.md` belong to this community project. These documents describe Android and link to upstream for core documentation. Existing Go packages, generated contracts and the Whisper pin retain their upstream layout and history. The module remains `github.com/stupside/castor` so Go's internal-import rules work without copying or exposing private service implementations.
 
-`android/upstream.json` records the integrated stable tag and its immutable commit. Its `integrationBase` is the upstream commit actually merged: the tag's commit, unless upstream main was merged ahead of a release, as stupside/castor#74 was before 2.2.0. The stable release remains v2.5.0. The current integration advances from `0129af4` to `47fcf56` on upstream main. Android versions and release tags are independent of this baseline.
+`android/upstream.json` records the integrated stable tag and its immutable commit. Its `integrationBase` is the upstream commit actually merged: the tag's commit, unless upstream main was merged ahead of a release, as stupside/castor#74 was before 2.2.0. The current integration advances from `47fcf56` to `c2c0328`, the v2.6.1 release. Android versions and release tags are independent of this baseline.
 
-The core uses upstream's encoder families, recovery and device state machines. Android selects the superfast software preset on phones with MediaCodec and retains software continuation and retirement of failed hardware encoders. Android Restart keeps the public cast ID and addresses each media attempt separately. The embedded API accepts Android's authenticated discovery bridge so the host can use NSD and SSDP. On Android 14 and later, discovery prefers an address on the receiver's local network when NSD resolves several.
+The core uses upstream's encoder families, recovery and device state machines. Android selects the superfast software preset on phones with MediaCodec and carries a DLNA stream on in software when its hardware encoder fails. Upstream's encoder pool retires the encoder that crashed or hung and leaves the other hardware encoders in use. Android Restart keeps the public cast ID and addresses each media attempt separately. The embedded API accepts Android's authenticated discovery bridge so the host can use NSD and SSDP. On Android 14 and later, discovery prefers an address on the receiver's local network when NSD resolves several.
 
 Generated HLS subtitles carry their language. For a compatible original MKV, Native playback preserves the source audio and subtitle tracks, including when another audio track is marked default. The receiver can select among the tracks it supports. Android-specific protobuf fields use numbers from 1000.
 
 For a Native cast of a seekable phone video, Android leaves delivery to the engine. The media server can forward a compatible file from its loopback listener to a self-fetching receiver as well as a DLNA renderer. The TV receives a LAN media URL that supports byte ranges. On Chromecast a playing MP4 source must advance after a seek. If the receiver stays buffered at the new position, the driver pauses and resumes the same media session once.
 
 AirPlay video v2 seeks within the original finite MP4 by addressing the queued item. The receiver confirms its position in a fresh playback report. A seek during pause keeps the item paused.
+
+## Android extensions in the core
+
+Upstream's files and tests are taken as they are. What only Android does lives in files of its own where possible, reached through a small hook. Each place is marked `Android extension` in the source. A hook that is not set leaves upstream's behaviour.
+
+Engine (`services/mediaserver/internal/cast/`):
+
+- `execute/original.go`, `media/native_source.go`, `compose` and `output/forward`: the Native quality. The source's own file or tracks reach the receiver unconverted, a receiver can seek in the original, and DLNA renderers get an MP4 with its index first.
+- `execute/embedded.go`: text subtitles inside an MKV, kept in the original or carried into a new Matroska stream.
+- `execute/move.go` and `recovery/move.go`: a seek or a pause on a sound-only speaker, made from what the read already holds.
+- `execute/carryon.go` and `splice/before.go`: a failed hardware encoder carried on in software within the same stream.
+- `execute/production/demux.go`: an ffmpeg that says its input failed is not blamed on the hardware encoder.
+- `execute/inspection/resolution.go`: a file measured while its link was resolved is not measured again.
+- `output/finite.go`: a playlist that keeps every fragment of a program with an end.
+- `lend/device.go`: the position is read each second instead of every five, and a receiver without a pause is stopped and resumed.
+- `recovery/cast.go`: seeks made within one second of each other move the cast once. Upstream waits 400 ms.
+
+Devices (`services/apiserver/internal/device/`):
+
+- `airplay` and `fcast`, with pairing.
+- `dlna/held.go`: up to 45 seconds for a renderer that holds Play behind a message on its screen.
+- `dlna/protocolinfo.go`: sound-only renderers, and the renderer's own format list in the debug log.
+- `chromecast/playback.go`: the commands the receiver says it supports.
+
+The v2.6.1 integration replaced these Android copies with upstream's implementation: the Chromecast TLS fallback, DLNA recovery after error 701, Samsung subtitle announcements, extended HLS segment formats, audio joins between MPEG-TS encoders and the retirement of failed encoders. The connection log no longer has a line for each Chromecast TLS attempt or each DLNA handover step.
 
 ## Starting a core update
 
