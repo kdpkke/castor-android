@@ -174,9 +174,7 @@ func withCaptionInfo(ctx context.Context, next http.Handler, published []media.C
 // withMediaInfo answers a Samsung renderer asking a forwarded source how long it plays.
 func withMediaInfo(next http.Handler, length time.Duration) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if length > 0 && len(r.Header.Values("getMediaInfo.sec")) > 0 {
-			w.Header().Set("MediaInfo.sec", fmt.Sprintf("SEC_Duration=%d;", length.Milliseconds()))
-		}
+		output.SetMediaInfo(w, r, length)
 		next.ServeHTTP(w, r)
 	})
 }

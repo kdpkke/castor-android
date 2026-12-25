@@ -27,7 +27,7 @@ func h264Video() *mediav1.VideoSupport {
 
 func TestCapabilitiesPreserveAtomicTransportAndTracks(t *testing.T) {
 	caps := &mediav1.Capabilities{NativePlaybackTrial: true, Formats: []*mediav1.FormatSupport{
-		{Transport: &mediav1.FormatSupport_Progressive{Progressive: &mediav1.ProgressiveSupport{Container: mediav1.ProgressiveSupport_CONTAINER_MP4, IndexFirst: true, ServedHeaders: map[string]string{"Connection": "close", "Content-Type": "video/mp4"}, SourceHeaders: map[string]string{"Content-Type": "video/x-mp4"}}}, Tracks: &mediav1.FormatSupport_Av{Av: &mediav1.AVSupport{Video: h264Video(), Audio: &mediav1.AudioSupport{Codec: mediav1.AudioCodec_AUDIO_CODEC_AAC, MaxChannels: 2}}}, Captions: []mediav1.CaptionFormat{mediav1.CaptionFormat_CAPTION_FORMAT_VTT}},
+		{Transport: &mediav1.FormatSupport_Progressive{Progressive: &mediav1.ProgressiveSupport{Container: mediav1.ProgressiveSupport_CONTAINER_MP4, IndexFirst: true, ServedHeaders: map[string]string{"Connection": "close", "Content-Type": "video/mp4"}, SourceHeaders: map[string]string{"Content-Type": "video/x-mp4"}, TimeSeekHeaders: map[string]string{"X-Seek": "time"}}}, Tracks: &mediav1.FormatSupport_Av{Av: &mediav1.AVSupport{Video: h264Video(), Audio: &mediav1.AudioSupport{Codec: mediav1.AudioCodec_AUDIO_CODEC_AAC, MaxChannels: 2}}}, Captions: []mediav1.CaptionFormat{mediav1.CaptionFormat_CAPTION_FORMAT_VTT}},
 		{Transport: &mediav1.FormatSupport_Hls{Hls: &mediav1.HLSSupport{}}, Tracks: &mediav1.FormatSupport_Audio{Audio: &mediav1.AudioSupport{Codec: mediav1.AudioCodec_AUDIO_CODEC_AC3}}},
 		{Transport: &mediav1.FormatSupport_Hls{Hls: &mediav1.HLSSupport{Subtitles: mediav1.HLSSupport_SUBTITLES_WEBVTT, ExtraSegmentFormats: []mediav1.HLSSupport_ExtraSegmentFormat{mediav1.HLSSupport_EXTRA_SEGMENT_FORMAT_TIKTIKPX, 999}, DolbyVisionEntry: true}}, Tracks: &mediav1.FormatSupport_Video{Video: &mediav1.VideoSupport{Codec: &mediav1.VideoSupport_Hevc{Hevc: &mediav1.HEVCSupport{BitDepths: []uint32{10}}}}}},
 	}}
@@ -50,9 +50,13 @@ func TestCapabilitiesPreserveAtomicTransportAndTracks(t *testing.T) {
 	if got.Formats[1].DolbyVisionEntry || !got.Formats[2].DolbyVisionEntry {
 		t.Fatalf("the dvh1 player signal is lost or widened: %+v", got.Formats)
 	}
-	if served, forwarded := got.Served(media.MP4), got.Forwarded(media.MP4); served["Content-Type"] != "video/mp4" ||
+	served, forwarded := got.Served(media.MP4), got.Forwarded(media.MP4)
+	if served["Content-Type"] != "video/mp4" ||
 		forwarded["Content-Type"] != "video/x-mp4" || forwarded["Connection"] != "close" || len(got.Forwarded(media.MKV)) != 0 {
 		t.Fatalf("a made stream is served with %v and a forwarded file with %v", served, forwarded)
+	}
+	if got.TimeSought(media.MP4)["X-Seek"] != "time" || len(got.TimeSought(media.MKV)) != 0 || served["X-Seek"] != "" {
+		t.Fatalf("a stream sought in time is served with %v, and any with %v", got.TimeSought(media.MP4), served)
 	}
 	if !got.IndexFirst(media.MP4) || got.IndexFirst(media.MKV) || got.Formats[1].IndexFirst {
 		t.Fatalf("the need for an index first is lost or widened: %+v", got.Formats)

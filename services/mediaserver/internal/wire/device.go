@@ -124,6 +124,7 @@ func FromCapabilities(c *mediav1.Capabilities) media.Capabilities {
 		}
 		support := media.FormatSupport{
 			Transport: transport, ServedHeaders: f.GetProgressive().GetServedHeaders(), SourceHeaders: f.GetProgressive().GetSourceHeaders(),
+			TimeSeekHeaders:  f.GetProgressive().GetTimeSeekHeaders(),
 			IndexFirst:       f.GetProgressive().GetIndexFirst(),
 			DolbyVisionEntry: f.GetHls().GetDolbyVisionEntry(),
 		}

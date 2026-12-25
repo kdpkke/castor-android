@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"buf.build/go/protovalidate"
+	"google.golang.org/protobuf/types/known/durationpb"
 
 	mediav1 "github.com/stupside/castor/gen/castor/media/v1"
 	castorv1 "github.com/stupside/castor/gen/castor/v1"
@@ -207,5 +208,46 @@ func TestAStreamServedFromAnyTimeIsAnnouncedSeekableOverItsRuntime(t *testing.T)
 		if !strings.Contains(metadata, want) {
 			t.Errorf("metadata = %s, want %s", metadata, want)
 		}
+	}
+}
+
+// The Samsung UE50RU7170 that pauses a file whose response carries its features refused to pause a stream castor makes,
+// whose response did not.
+func TestAStreamMadeForASamsungIsServedAsItsMetadataStatesIt(t *testing.T) {
+	caps, sinks := parseSinkProtocolInfo("http-get:*:video/mp2t:DLNA.ORG_PN=AVC_TS_HD_50_AC3_ISO;DLNA.ORG_OP=01,http-get:*:video/mp4:*")
+	streamed(caps, sinks)
+	for _, f := range caps.GetFormats() {
+		if headers := f.GetProgressive().GetTimeSeekHeaders(); len(headers) != 0 {
+			t.Errorf("%v is served with %v to a renderer that is no Samsung", f.GetProgressive().GetContainer(), headers)
+		}
+	}
+	addSamsungFeatures(caps, sinks)
+	if err := protovalidate.Validate(caps); err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	for container, progressive := range progressiveContainers {
+		for _, f := range caps.GetFormats() {
+			if f.GetProgressive().GetContainer() != progressive {
+				continue
+			}
+			checked++
+			features := f.GetProgressive().GetTimeSeekHeaders()["contentFeatures.dlna.org"]
+			play := &mediav1.DeviceCommand_Play{Stream: &mediav1.DeviceCommand_Play_Progressive_{Progressive: &mediav1.DeviceCommand_Play_Progressive{
+				Timeline: &mediav1.DeviceCommand_Play_Progressive_Runtime{Runtime: &mediav1.DeviceCommand_Play_Runtime{
+					Duration: durationpb.New(time.Hour), Seek: mediav1.DeviceCommand_Play_Runtime_SEEK_TIME,
+				}},
+			}}}
+			metadata, err := buildDIDLMetadata(sinks[container], device.Playback{URL: &url.URL{Scheme: "http", Host: "192.0.2.1"}, Play: play}, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(features, "DLNA.ORG_OP=10") || !strings.Contains(metadata, ":"+features+`"`) {
+				t.Errorf("%v is served with %q, want what its metadata states: %s", container, features, metadata)
+			}
+		}
+	}
+	if checked < 2 {
+		t.Fatalf("checked %d formats, want MPEG-TS and MP4: %v", checked, caps)
 	}
 }

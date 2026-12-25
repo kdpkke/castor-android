@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/stupside/castor/internal/telemetry"
+	"github.com/stupside/castor/services/mediaserver/internal/cast/output"
 	"github.com/stupside/castor/services/mediaserver/internal/cast/output/storage"
 	"github.com/stupside/castor/services/mediaserver/internal/media"
 )
@@ -95,6 +96,12 @@ func (s *Stream) writeHeaders(w http.ResponseWriter, r *http.Request) {
 	}
 	for k, v := range s.o.Headers {
 		w.Header().Set(k, v)
+	}
+	if s.seek != nil {
+		for k, v := range s.o.TimeSeekHeaders {
+			w.Header().Set(k, v)
+		}
+		output.SetMediaInfo(w, r, s.runtime)
 	}
 }
 

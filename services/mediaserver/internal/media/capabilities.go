@@ -27,6 +27,16 @@ func (c Capabilities) Served(contentType string) map[string]string {
 	return nil
 }
 
+// TimeSought is the headers a response serving contentType carries besides, where the device may ask for a position in time.
+func (c Capabilities) TimeSought(contentType string) map[string]string {
+	for _, f := range c.Formats {
+		if f.Transport.ContentType() == contentType {
+			return f.TimeSeekHeaders
+		}
+	}
+	return nil
+}
+
 // Forwarded is the headers a response carries that forwards a source of contentType as it is.
 func (c Capabilities) Forwarded(contentType string) map[string]string {
 	headers := map[string]string{}
@@ -170,6 +180,8 @@ type FormatSupport struct {
 	ServedHeaders map[string]string
 	// SourceHeaders are set over ServedHeaders where the source's own file is forwarded.
 	SourceHeaders map[string]string
+	// TimeSeekHeaders are set over ServedHeaders on a stream the device may ask for from a position in time.
+	TimeSeekHeaders map[string]string
 	// DolbyVisionEntry is an HLS player that shows Dolby Vision only from a dvh1 sample entry.
 	DolbyVisionEntry bool
 	// IndexFirst is a player that may read a file from its start alone, and so find no index kept after the media.

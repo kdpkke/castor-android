@@ -150,6 +150,10 @@ class CastorRuntimeTest {
   @Test
   fun anOriginalFileIsServedSoThatASamsungPausesIt() = castFixture(false, quality = "native", samsung = true)
 
+  // The same television refused it for a stream castor makes, whose bytes cannot be sought but whose time can.
+  @Test
+  fun aConvertedStreamIsServedSoThatASamsungPausesIt() = castFixture(false, samsung = true)
+
   @Test
   fun aReceiverThatWillNotPauseWhatItPlaysIsStoppedAndResumedFromThere() =
     castFixture(false, pauseless = true, samsung = true)
@@ -284,6 +288,7 @@ class CastorRuntimeTest {
         val paused = java.util.concurrent.atomic.AtomicBoolean()
         // What the stream's response says of it, by which a Samsung decides whether it pauses.
         val features = java.util.concurrent.atomic.AtomicReference("")
+        val seekable = if (quality == "native") "DLNA.ORG_OP=01" else "DLNA.ORG_OP=10"
         fun playedOut() =
           exhausted.get() &&
             (renewing ||
@@ -394,7 +399,15 @@ class CastorRuntimeTest {
                   }
                   .setBody(Buffer().write(bytes, start, bytes.size - start))
               }
-              if (request.path == "/description.xml") return xml(description)
+              if (request.path == "/description.xml")
+                return xml(
+                  if (samsung)
+                    description.replace(
+                      "</friendlyName>",
+                      "</friendlyName><manufacturer>Samsung Electronics</manufacturer>",
+                    )
+                  else description
+                )
               val soap = request.getHeader("SOAPAction").orEmpty().trim('"')
               val action = soap.substringAfter('#')
               val type = soap.substringBefore('#')
@@ -494,7 +507,7 @@ class CastorRuntimeTest {
                     // Gigaset's speakers have no Pause: they answer it with UPnP 401, every time.
                     val refusal =
                       when {
-                        samsung && (pauseless || "DLNA.ORG_OP=01" !in features.get()) -> 701 to "Transition not available"
+                        samsung && (pauseless || seekable !in features.get()) -> 701 to "Transition not available"
                         pauseless -> 401 to "Invalid Action"
                         else -> null
                       }

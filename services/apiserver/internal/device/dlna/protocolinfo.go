@@ -58,6 +58,7 @@ func negotiateCaps(
 	}
 	if samsungRenderer(loc) {
 		addSamsungCaptions(caps)
+		addSamsungFeatures(caps, sinks)
 	}
 	withIndexFirst(caps)
 	return caps, sinks, nil
@@ -87,6 +88,21 @@ func addSamsungCaptions(caps *mediav1.Capabilities) {
 	for _, format := range caps.Formats {
 		if format.GetProgressive() != nil && format.GetAv().GetVideo() != nil && !slices.Contains(format.Captions, srt) {
 			format.Captions = append(format.Captions, srt)
+		}
+	}
+}
+
+// addSamsungFeatures has a stream castor makes say in its response what the metadata says of it. A UE50RU7170 asks for it
+// with every request, and refused every Pause with 701 without it, though it listed Pause among the actions it took.
+func addSamsungFeatures(caps *mediav1.Capabilities, sinks map[mediav1.Container]sinkEntry) {
+	sought := &mediav1.DeviceCommand_Play{Stream: &mediav1.DeviceCommand_Play_Progressive_{Progressive: &mediav1.DeviceCommand_Play_Progressive{
+		Timeline: &mediav1.DeviceCommand_Play_Progressive_Runtime{Runtime: &mediav1.DeviceCommand_Play_Runtime{Seek: mediav1.DeviceCommand_Play_Runtime_SEEK_TIME}},
+	}}}
+	for _, format := range caps.Formats {
+		for container, progressive := range progressiveContainers {
+			if entry, ok := sinks[container]; ok && format.GetProgressive() != nil && format.GetProgressive().GetContainer() == progressive {
+				format.GetProgressive().TimeSeekHeaders = map[string]string{"contentFeatures.dlna.org": stated(entry, sought)}
+			}
 		}
 	}
 }

@@ -80,6 +80,8 @@ type Seekable interface {
 	SeekWith(runtime time.Duration, seek Seeker)
 	// Restart serves sp, the stream made from began, to every request from now on.
 	Restart(began time.Duration, sp *storage.Spool)
+	// Again serves the stream there is once more to a device that asked for where it begins, false where it has to be made.
+	Again(at time.Duration) bool
 }
 
 // Adapter accepts complete transport envelopes. An unsupported caption request
@@ -157,16 +159,25 @@ type Artifact struct {
 
 // Opening is everything a delivery mechanism is opened with.
 type Opening struct {
-	Live     bool
-	Format   container.Format
-	Headers  map[string]string
-	Sidecars []media.Caption
+	Live    bool
+	Format  container.Format
+	Headers map[string]string
+	// TimeSeekHeaders are set over Headers by a stream the device may ask for from a position in time.
+	TimeSeekHeaders map[string]string
+	Sidecars        []media.Caption
 
 	// IdleGrace is how long an idle device is waited for before the delivery counts as done.
 	IdleGrace time.Duration
 
 	// WriteDeadline bounds an answer's writes, so a hung client cannot hold its goroutine; a stream has none.
 	WriteDeadline time.Duration
+}
+
+// SetMediaInfo answers a Samsung renderer asking how long what it is served plays.
+func SetMediaInfo(w http.ResponseWriter, r *http.Request, length time.Duration) {
+	if length > 0 && len(r.Header.Values("getMediaInfo.sec")) > 0 {
+		w.Header().Set("MediaInfo.sec", fmt.Sprintf("SEC_Duration=%d;", length.Milliseconds()))
+	}
 }
 
 // Answering serves each request with the device's headers under a write deadline, counting what it sent.

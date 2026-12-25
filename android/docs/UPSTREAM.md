@@ -37,6 +37,8 @@ Devices (`services/apiserver/internal/device/`):
 - `airplay` and `fcast`, with pairing.
 - `dlna/held.go`: up to 45 seconds for a renderer that holds Play behind a message on its screen.
 - `dlna/didl.go` and `execute/original.go`: a source's own file is served with the type and the `contentFeatures.dlna.org` its DIDL metadata states (`ProgressiveSupport.source_headers`), and a Samsung that asks is told its length.
+- `dlna/protocolinfo.go` and `output/progressive/serve.go`: a stream made for a Samsung that can be sought in time answers with the features its metadata states (`ProgressiveSupport.time_seek_headers`) and with its length.
+- `execute/adjust.go`: such a renderer asking for the start of the stream it has is served it again, without another read of the source.
 - `dlna/session.go`: a receiver that refuses Pause with 701 twice while it plays on is held as one without a pause.
 - `dlna/protocolinfo.go`: sound-only renderers, and the renderer's own format list in the debug log.
 - `chromecast/playback.go`: the commands the receiver says it supports.
