@@ -8,7 +8,7 @@ import (
 	"github.com/stupside/castor/services/mediaserver/internal/media"
 )
 
-// Android extension: the row for a read its own encoder failed (classify.go, execute/read_hardware.go).
+// Android extension: the row for a read its own encoder failed (classify.go).
 func TestAReadItsHardwareEncoderFailedIsMadeAgainInSoftware(t *testing.T) {
 	failed := errors.New("upstream pull: exit status 187")
 	for _, tt := range []struct {
