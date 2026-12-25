@@ -544,13 +544,15 @@ internal class BrowserPageSession(
         val started = android.os.SystemClock.elapsedRealtime()
         // A page whose player waits for a tap gets one after a while without a stream, and again later.
         val starts = PlayerStarts(started)
-        while (android.os.SystemClock.elapsedRealtime() - started < 30_000) {
+        val clock = SearchClock(started)
+        while (clock.open(android.os.SystemClock.elapsedRealtime())) {
           delay(500)
+          if (clock.allowance > 0) clock.answeredAfter(engine.answerTime(clock.allowance))
           if (loadFailure != null) break
           val now = android.os.SystemClock.elapsedRealtime()
           if (candidates.isNotEmpty()) {
-            if (firstSeen == 0L) firstSeen = now
-            if (now - firstSeen >= 3000) break
+            if (firstSeen == 0L) firstSeen = clock.at(now)
+            if (clock.at(now) - firstSeen >= 3000) break
           } else if (starts.due(now, connectedAt, loadedAt)) {
             if (!startPlayer(starts.next(now))) starts.stop()
           }

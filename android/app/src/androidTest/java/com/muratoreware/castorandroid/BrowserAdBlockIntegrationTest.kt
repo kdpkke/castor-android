@@ -3,6 +3,7 @@ package com.muratoreware.castorandroid
 import androidx.test.platform.app.InstrumentationRegistry
 import castor.scraping.v1.Scraping.ResolveRequest
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.*
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -11,6 +12,7 @@ import okhttp3.mockwebserver.RecordedRequest
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
+import org.mozilla.gecko.util.ThreadUtils
 import org.mozilla.geckoview.GeckoPreferenceController
 import org.mozilla.geckoview.WebExtensionController
 
@@ -56,8 +58,7 @@ class BrowserAdBlockIntegrationTest {
         val browser = withContext(Dispatchers.Main) { BrowserResolver(context) }
         try {
           val result =
-            // Beyond the resolver's own 5 s + 30 s budget: a slow emulator fails on its error.
-            withTimeout(45_000) {
+            withTimeout(SEARCH_BUDGET) {
               browser.resolve(
                 ResolveRequest.newBuilder().addUrls(origin.url("/page").toString()).build()
               )
@@ -141,7 +142,7 @@ class BrowserAdBlockIntegrationTest {
         val browser = withContext(Dispatchers.Main) { BrowserResolver(context) }
         try {
           val result =
-            withTimeout(20_000) {
+            withTimeout(SEARCH_BUDGET) {
               browser.resolve(
                 ResolveRequest.newBuilder().addUrls(origin.url("/page").toString()).build()
               )
@@ -195,6 +196,42 @@ class BrowserAdBlockIntegrationTest {
       assertTrue("Both blockers must be ready for the next test", engine.awaitFiltering(90_000))
     }
 
+  // Gecko answers nothing while a blocker reloads its lists, and no request of the page moves.
+  @Test
+  fun theTimeTheBrowserDoesNotAnswerIsNotTakenFromThePage() =
+    runBlocking<Unit> {
+      val held = AtomicBoolean()
+      MockWebServer().use { origin ->
+        origin.dispatcher =
+          object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+              if (request.path == "/page") {
+                if (held.compareAndSet(false, true))
+                  ThreadUtils.sGeckoHandler.post { Thread.sleep(19_000) }
+                MockResponse()
+                  .setHeader("Content-Type", "text/html")
+                  .setBody("<script>setTimeout(() => fetch('/late.m3u8'), 14000)</script>")
+              } else
+                MockResponse()
+                  .setHeader("Content-Type", "application/x-mpegURL")
+                  .setBody("#EXTM3U\n#EXT-X-ENDLIST\n")
+          }
+        origin.start()
+        val browser = withContext(Dispatchers.Main) { BrowserResolver(context) }
+        try {
+          val result =
+            withTimeout(SEARCH_BUDGET) {
+              browser.resolve(
+                ResolveRequest.newBuilder().addUrls(origin.url("/page").toString()).build()
+              )
+            }
+          assertEquals(origin.url("/late.m3u8").toString(), result.streamsList.single().stream.url)
+        } finally {
+          withContext(Dispatchers.Main) { browser.close() }
+        }
+      }
+    }
+
   @Test
   fun aDisabledBlockerPreventsAnyPageFromLoading() =
     runBlocking<Unit> {
@@ -231,4 +268,10 @@ class BrowserAdBlockIntegrationTest {
         }
       }
     }
+
+  private companion object {
+    // The resolver's own budget: 5 s, 30 s for the page and 20 s for a browser that does not answer. A slow
+    // emulator then fails on the resolver's error.
+    const val SEARCH_BUDGET = 65_000L
+  }
 }

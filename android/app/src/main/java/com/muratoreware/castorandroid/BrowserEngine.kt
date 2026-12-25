@@ -215,6 +215,17 @@ internal class BrowserEngine private constructor(private val context: Context) {
       }
     }
 
+  // How long Gecko takes to answer, in milliseconds and at most limit. The blockers run on its main thread, which
+  // every page request goes through: while one of them reloads its lists, no page gets anything.
+  @androidx.annotation.OptIn(ExperimentalGeckoViewApi::class)
+  internal suspend fun answerTime(limit: Long): Long {
+    val asked = android.os.SystemClock.elapsedRealtime()
+    withTimeoutOrNull(limit) {
+      withContext(Dispatchers.Main) { GeckoPreferenceController.getGeckoPref(SCRIPT_LIMIT).await() }
+    }
+    return android.os.SystemClock.elapsedRealtime() - asked
+  }
+
   data class Bundle(val file: String, val sha256: String, val version: String)
 
   companion object {

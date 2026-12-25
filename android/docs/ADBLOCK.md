@@ -43,6 +43,11 @@ later. Running the extensions in a process of their own (`extensionsProcessEnabl
 avoids the limit too, but was not chosen: after that process was killed, AdGuard did
 not always filter again until the app restarted.
 
+uBlock updates its lists about 40 seconds after it starts, and a blocker that reloads
+its lists occupies the thread every page request goes through. On a slow phone that
+can take 20 seconds. The search for a page's streams lasts 30 seconds; the time in
+which the browser did not answer is not counted, up to 20 seconds.
+
 AdGuard awaits `tabs.create` for its internal first-install page before enabling
 its default filters. A restricted `TabDelegate` serves only a trusted blocker's
 own `moz-extension:` pages in temporary, undisplayed sessions. It refuses external
