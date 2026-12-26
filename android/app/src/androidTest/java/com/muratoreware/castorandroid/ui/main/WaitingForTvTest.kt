@@ -88,7 +88,7 @@ class WaitingForTvTest {
   private fun found(vararg devices: Device, next: Boolean = true) {
     val before = begun.get()
     answers.trySend(devices.toList())
-    if (next) compose.waitUntil(10_000) { begun.get() > before }
+    if (next) compose.untilLooking { begun.get() > before }
     compose.waitForIdle()
   }
 

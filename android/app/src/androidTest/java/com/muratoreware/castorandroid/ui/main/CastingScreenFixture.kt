@@ -18,3 +18,14 @@ internal fun castingScreenState(
       ),
     selectedCastId = castId,
   )
+
+// Waits for what the next search brings. The pause between two searches passes on the test's clock, which waitUntil moves
+// by a frame at a time: an emulator slow to draw ran out of seconds before the pause was over.
+internal fun androidx.compose.ui.test.junit4.ComposeTestRule.untilLooking(condition: () -> Boolean) {
+  val deadline = android.os.SystemClock.elapsedRealtime() + 60_000
+  while (!condition()) {
+    check(android.os.SystemClock.elapsedRealtime() < deadline) { "No search brought it within a minute" }
+    mainClock.advanceTimeBy(250)
+    waitForIdle()
+  }
+}

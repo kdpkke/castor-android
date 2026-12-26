@@ -429,17 +429,17 @@ class MainScreenTest {
     assertEquals(0, searches.get())
 
     compose.onNodeWithText(context.getString(R.string.choose_tv)).performScrollTo().performClick()
-    compose.waitUntil(5_000) { searches.get() >= 2 }
+    compose.untilLooking { searches.get() >= 2 }
     compose.onNodeWithText(context.getString(R.string.no_tvs)).assertExists()
     network.set(listOf(chromecast("living", "192.0.2.10")))
-    compose.waitUntil(5_000) { listed("192.0.2.10") }
+    compose.untilLooking { listed("192.0.2.10") }
 
     compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
     val hidden = searches.get()
     compose.mainClock.advanceTimeBy(10_000)
     assertEquals(hidden, searches.get())
     compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
-    compose.waitUntil(5_000) { searches.get() > hidden }
+    compose.untilLooking { searches.get() > hidden }
 
     compose.onNodeWithContentDescription(context.getString(R.string.close)).performClick()
     compose.waitUntil(5_000) { !listed("192.0.2.10") }
@@ -462,7 +462,7 @@ class MainScreenTest {
     compose.onNodeWithText("chosen").performScrollTo().performClick()
     first.complete(listOf(chromecast("other", "192.0.2.20")))
     compose.waitUntil(5_000) { listed("192.0.2.20") }
-    compose.waitUntil(5_000) {
+    compose.untilLooking {
       assertEquals(false, model.uiState.value.discovering)
       searches.get() >= 3
     }
