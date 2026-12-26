@@ -3,6 +3,32 @@
 Plain-language notes for each Android release. The Italian version follows the
 English one.
 
+## 2.6.0 — 2026-12-26
+
+- Samsung TVs can pause, both original files and streams Castor converts, and resume from the same point.
+- Seeking a converted stream on a Samsung TV works from the app and from the TV remote, without the network error the TV showed before.
+- Resuming on a Samsung TV uses what Castor has already read, so the video is no longer paused or stopped again moments after Play.
+- MP4 files with their index at the end now play on DLNA TVs that refused them as an unsupported format. Nothing is re-encoded.
+- A receiver that refuses Pause twice is stopped where it is and resumed from there.
+- Slow pages and slow phones no longer end with "No playable stream was found" while the ad blockers are still loading their filters or before the page has a player.
+- A live cast whose link can no longer be renewed ends with an error instead of leaving a frozen picture on the TV.
+- Updated the built-in browser to GeckoView 162.0.2, uBlock Origin 1.78.2 and AdGuard 5.6.4.15.
+- Updated the casting engine to Castor 2.6.1, with steadier live streams and a more reliable recovery when the phone's hardware video encoder fails.
+- Sharing the current debug log no longer sends an empty file.
+
+### Italiano
+
+- Le TV Samsung possono mettere in pausa, sia i file originali sia i flussi convertiti da Castor, e riprendere dallo stesso punto.
+- Lo spostamento in un flusso convertito su una TV Samsung funziona dall'app e dal telecomando, senza l'errore di rete che la TV mostrava prima.
+- La ripresa su una TV Samsung usa quello che Castor ha già letto, e il video non viene più rimesso in pausa o fermato pochi istanti dopo Play.
+- I file MP4 con l'indice in fondo ora partono sulle TV DLNA che li rifiutavano come formato non supportato. Nulla viene ricodificato.
+- Un ricevitore che rifiuta due volte la pausa viene fermato dove si trova e riprende da lì.
+- Pagine lente e telefoni lenti non finiscono più con "nessun flusso riproducibile" mentre i blocchi pubblicitari stanno ancora caricando i filtri o prima che la pagina abbia un player.
+- Un cast in diretta il cui link non si può più rinnovare termina con un errore invece di lasciare un'immagine ferma sulla TV.
+- Browser integrato aggiornato a GeckoView 162.0.2, uBlock Origin 1.78.2 e AdGuard 5.6.4.15.
+- Motore di trasmissione aggiornato a Castor 2.6.1, con dirette più stabili e un recupero più affidabile quando l'encoder video hardware del telefono si guasta.
+- Condividendo il log di debug in corso non si invia più un file vuoto.
+
 ## 2.5.0 — 2026-12-12
 
 - DLNA speakers that play sound only now receive the video's sound in a format they accept.
