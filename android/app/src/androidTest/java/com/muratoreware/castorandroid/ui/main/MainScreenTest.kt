@@ -10,19 +10,24 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.lifecycle.Lifecycle
 import androidx.test.espresso.Espresso.closeSoftKeyboard
 import androidx.test.platform.app.InstrumentationRegistry
 import castor.v1.CastOuterClass.*
 import castor.v1.DeviceOuterClass.*
 import castor.v1.StreamOuterClass.Delivery
+import com.muratoreware.castorandroid.R
 import com.muratoreware.castorandroid.data.Rpc
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CompletableDeferred
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -374,7 +379,6 @@ class MainScreenTest {
       compose
         .onNodeWithText(context.getString(com.muratoreware.castorandroid.R.string.tv_not_found))
         .assertExists()
-      compose.onNodeWithTag("cast-action").assertIsNotEnabled()
       online.set(true)
       compose.runOnIdle { model.discover() }
       compose.waitUntil(5000) { CastOptions(context).television()?.id == moved.id }
@@ -388,6 +392,88 @@ class MainScreenTest {
       compose.runOnIdle { model.connect(null) }
       server.shutdown()
     }
+  }
+
+  private fun chromecast(id: String, host: String): Device =
+    Device.newBuilder()
+      .setId("chromecast:$id")
+      .setName(id)
+      .setType(DeviceType.DEVICE_TYPE_CHROMECAST)
+      .setAddress("$host:8009")
+      .build()
+
+  private fun mountSearching(search: suspend () -> List<Device>): MainScreenViewModel {
+    val model = MainScreenViewModel()
+    model.searchWith(search)
+    model.uiState.value = MainScreenUiState(ready = true, idlePhase = CastPhase.Ready)
+    compose.setContent {
+      com.muratoreware.castorandroid.theme.CastorTheme {
+        MainScreen(model, null, "https://example.org/video.mp4", {})
+      }
+    }
+    return model
+  }
+
+  private fun listed(host: String) =
+    compose.onAllNodesWithTag("receiver-tv-$host").fetchSemanticsNodes().isNotEmpty()
+
+  @Test
+  fun theOpenPickerShowsATvTurnedOnLaterAndLooksOnlyWhileOpenAndOnScreen() {
+    val network = AtomicReference<List<Device>>(emptyList())
+    val searches = AtomicInteger()
+    mountSearching {
+      searches.incrementAndGet()
+      network.get()
+    }
+    compose.mainClock.advanceTimeBy(10_000)
+    assertEquals(0, searches.get())
+
+    compose.onNodeWithText(context.getString(R.string.choose_tv)).performScrollTo().performClick()
+    compose.waitUntil(5_000) { searches.get() >= 2 }
+    compose.onNodeWithText(context.getString(R.string.no_tvs)).assertExists()
+    network.set(listOf(chromecast("living", "192.0.2.10")))
+    compose.waitUntil(5_000) { listed("192.0.2.10") }
+
+    compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+    val hidden = searches.get()
+    compose.mainClock.advanceTimeBy(10_000)
+    assertEquals(hidden, searches.get())
+    compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+    compose.waitUntil(5_000) { searches.get() > hidden }
+
+    compose.onNodeWithContentDescription(context.getString(R.string.close)).performClick()
+    compose.waitUntil(5_000) { !listed("192.0.2.10") }
+    val closed = searches.get()
+    compose.mainClock.advanceTimeBy(10_000)
+    assertEquals(closed, searches.get())
+  }
+
+  @Test
+  fun aChosenTvMissedWhileThePickerOpensLeavesTheListOnScreenAndIsNotSearchedForOnceItCloses() {
+    val chosen = chromecast("chosen", "192.0.2.10")
+    CastOptions(context).television(SavedTv(chosen))
+    val first = CompletableDeferred<List<Device>>()
+    val searches = AtomicInteger()
+    val model = mountSearching {
+      if (searches.incrementAndGet() == 1) first.await() else listOf(chromecast("other", "192.0.2.20"))
+    }
+    // The picker opens while the screen still looks for the chosen TV, and that search misses it.
+    compose.waitUntil(5_000) { searches.get() == 1 }
+    compose.onNodeWithText("chosen").performScrollTo().performClick()
+    first.complete(listOf(chromecast("other", "192.0.2.20")))
+    compose.waitUntil(5_000) { listed("192.0.2.20") }
+    compose.waitUntil(5_000) {
+      assertEquals(false, model.uiState.value.discovering)
+      searches.get() >= 3
+    }
+    compose.onNodeWithTag("receiver-tv-192.0.2.20").assertExists()
+
+    compose.onNodeWithContentDescription(context.getString(R.string.close)).performClick()
+    compose.waitUntil(5_000) { !listed("192.0.2.20") }
+    compose.onNodeWithText(context.getString(R.string.tv_not_found)).assertExists()
+    val closed = searches.get()
+    compose.mainClock.advanceTimeBy(10_000)
+    assertEquals(closed, searches.get())
   }
 
   @Test

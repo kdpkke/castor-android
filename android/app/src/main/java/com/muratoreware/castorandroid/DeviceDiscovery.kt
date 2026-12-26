@@ -13,7 +13,6 @@ import android.util.Xml
 import castor.v1.DeviceOuterClass.Device
 import castor.v1.DeviceOuterClass.DeviceType
 import java.net.DatagramPacket
-import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.MulticastSocket
@@ -21,7 +20,6 @@ import java.net.NetworkInterface
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URI
-import java.net.URL
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
@@ -37,11 +35,12 @@ import kotlinx.coroutines.sync.withLock
 import org.xmlpull.v1.XmlPullParser
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.ConnectionPool
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import org.json.JSONObject
-import org.json.JSONException
 import com.muratoreware.castorandroid.ui.main.CastOptions
 import com.muratoreware.castorandroid.ui.main.receiverHost
 
@@ -57,10 +56,11 @@ class DeviceDiscovery(private val context: Context) {
   // ten minutes is answered with what was found then, as the engine itself trusts a device it saw that long. The
   // engine asks for every device, and so searches, once that device does not answer there.
   suspend fun find(options: CastOptions, wanted: String = ""): List<Device> {
-    val last = lastSearch
     val now = android.os.SystemClock.elapsedRealtime()
-    foundLately(wanted, last?.found, last?.at ?: 0, now)?.let { found ->
-      android.util.Log.i(LOG_TAG, "The engine looks for $wanted, found ${(now - last!!.at) / 1000} s ago: no search")
+    val lately = seen
+    foundLately(wanted, lately, now)?.let { found ->
+      val at = lately.first { listed(listOf(it.device)).any { device -> device.id == wanted } }.at
+      android.util.Log.i(LOG_TAG, "The engine looks for $wanted, found ${(now - at) / 1000} s ago: no search")
       return found
     }
     return find(
@@ -72,9 +72,9 @@ class DeviceDiscovery(private val context: Context) {
   }
 
   // The same search run by the app itself, so that finding a TV never starts the engine. Its devices are listed
-  // as the engine lists them, so a TV found here is the one the engine casts to, and it is given the time the
-  // engine gives it (its network timeout, 5 s). Android may hold back multicast replies from an app without a
-  // multicast lock, so the search holds one, as the engine's service does; a device without Wi-Fi has none to hold.
+  // as the engine lists them, so a TV found here is the one the engine casts to. Android may hold back multicast
+  // replies from an app without a multicast lock, so the search holds one, as the engine's service does; a device
+  // without Wi-Fi has none to hold.
   suspend fun search(options: CastOptions): List<Device> {
     val lock =
       context.applicationContext
@@ -84,12 +84,8 @@ class DeviceDiscovery(private val context: Context) {
     lock?.acquire()
     val started = android.os.SystemClock.elapsedRealtime()
     try {
-      val found = withTimeoutOrNull(5_000) { listed(find(options)) }
+      val found = listed(find(options))
       val after = android.os.SystemClock.elapsedRealtime() - started
-      if (found == null) {
-        android.util.Log.i(LOG_TAG, "The search for TVs took too long: stopped after $after ms")
-        throw java.io.IOException("The search for TVs took too long.")
-      }
       android.util.Log.i(
         LOG_TAG,
         "The search for TVs found ${found.size} after $after ms: " + found.joinToString { "${it.type.name.removePrefix("DEVICE_TYPE_")} ${it.name.take(60)} ${it.address}" },
@@ -102,9 +98,11 @@ class DeviceDiscovery(private val context: Context) {
 
   // Every route is searched independently: one that fails (a cellular default route refusing
   // multicast, a hotspot that just stopped) neither hides receivers found on the others nor the
-  // Chromecasts. The search fails only when nothing was found and some route failed.
+  // Chromecasts. The search fails only when nothing was found and some route failed. Every way ends by the deadline
+  // itself, with what it found: a TV too slow to describe itself by then loses only its own place.
   suspend fun find(remembered: Device? = null, typed: String? = null): List<Device> = coroutineScope {
     val started = android.os.SystemClock.elapsedRealtime()
+    val deadline = started + SEARCH_MS
     // Each way of searching says what it found and when, so a debug log shows which one missed a TV.
     fun <T : List<Device>> ended(way: String, result: Result<T>): Result<T> {
       val after = android.os.SystemClock.elapsedRealtime() - started
@@ -126,7 +124,7 @@ class DeviceDiscovery(private val context: Context) {
     // Some TVs' Wi-Fi drops multicast while they answer directly: ask the saved and typed hosts too.
     val hosts = listOfNotNull(remembered?.address?.let(::receiverHost), typed?.let(::receiverHost)).distinct()
     val direct =
-      async(Dispatchers.IO) { hosts.map { async { ended("asking $it", attempt { direct(it, remembered) }) } }.awaitAll() }
+      async(Dispatchers.IO) { hosts.map { async { ended("asking $it", attempt { direct(it, remembered, deadline) }) } }.awaitAll() }
     // A TV found as Chromecast, AirPlay or FCast is asked for its DLNA renderer too, as soon as mDNS resolves it:
     // its Wi-Fi may drop the SSDP multicast while it answers a search sent to it alone.
     val renderers =
@@ -134,7 +132,7 @@ class DeviceDiscovery(private val context: Context) {
         askAnnounced(announced, hosts.toSet(), android.os.SystemClock.elapsedRealtime() + ANNOUNCED_WINDOW_MS, {
           android.os.SystemClock.elapsedRealtime()
         }) {
-          ssdpAt(InetAddress.getByName(it))
+          ssdpAt(InetAddress.getByName(it), deadline)
         }.let { ended("asking announced hosts", it) }
       }
     val ssdp =
@@ -143,14 +141,14 @@ class DeviceDiscovery(private val context: Context) {
         // phone
         // can share a hotspot while staying on home Wi-Fi: search the route and each hotspot.
         val routes = listOf<NetworkInterface?>(null) + hotspotInterfaces()
-        routes.map { async { ended("SSDP on ${it?.name ?: "the default route"}", attempt { ssdp(it) }) } }.awaitAll()
+        routes.map { async { ended("SSDP on ${it?.name ?: "the default route"}", attempt { ssdp(it, deadline) }) } }.awaitAll()
       }
     val results = ssdp.await() + cast.await() + airplay.await() + fcast.await() + direct.await() + renderers.await()
     val found =
       (results.flatMap { it.getOrNull().orEmpty() } + listOfNotNull(known.await()))
         .distinctBy { "${it.type}:${it.id}" }
     if (found.isEmpty()) results.firstNotNullOfOrNull { it.exceptionOrNull() }?.let { throw it }
-    lastSearch = Search(android.os.SystemClock.elapsedRealtime(), found)
+    synchronized(Companion) { seen = seenAfter(seen, found, android.os.SystemClock.elapsedRealtime()) }
     found
   }
 
@@ -191,8 +189,10 @@ class DeviceDiscovery(private val context: Context) {
     }
   }
 
-  private suspend fun ssdp(network: NetworkInterface?): List<Device> {
-    val found = linkedMapOf<String, Pair<String, DeviceType>>()
+  // Each receiver describes itself as soon as it answers, while the others are still listened for: a slow one has the
+  // most time there is, and keeps no other waiting.
+  private suspend fun ssdp(network: NetworkInterface?, deadline: Long): List<Device> = coroutineScope {
+    val found = linkedMapOf<String, Deferred<Device?>>()
     MulticastSocket().use { socket ->
       // The default route can be cellular even while the TV is on this phone's hotspot.
       if (network != null) socket.networkInterface = network
@@ -226,14 +226,11 @@ class DeviceDiscovery(private val context: Context) {
             target.contains("MediaRenderer:") -> DeviceType.DEVICE_TYPE_DLNA
             else -> continue
           }
-        found.putIfAbsent(headers["usn"] ?: location, location to family)
+        val id = headers["usn"] ?: location
+        found.getOrPut(id) { async { describe(id, location, family, deadline) } }
       }
     }
-    // Descriptions are read concurrently so several receivers fit the engine's listing deadline.
-    return coroutineScope {
-        found.map { (id, value) -> async { describe(id, value.first, value.second) } }.awaitAll()
-      }
-      .filterNotNull()
+    found.values.awaitAll().filterNotNull()
   }
 
   private fun ssdpHeaders(packet: DatagramPacket): Map<String, String> =
@@ -244,8 +241,8 @@ class DeviceDiscovery(private val context: Context) {
       .associate { it.substringBefore(':').trim().lowercase() to it.substringAfter(':').trim() }
 
   // UPnP 1.1 lets a control point ask one device by unicast; only that device's renderer counts.
-  private suspend fun ssdpAt(host: InetAddress): List<Device> {
-    val found = linkedMapOf<String, String>()
+  private suspend fun ssdpAt(host: InetAddress, deadline: Long): List<Device> = coroutineScope {
+    val found = linkedMapOf<String, Deferred<Device?>>()
     java.net.DatagramSocket().use { socket ->
       socket.soTimeout = 200
       val literal = host.hostAddress.orEmpty().substringBefore('%').let { if (':' in it) "[$it]" else it }
@@ -267,22 +264,23 @@ class DeviceDiscovery(private val context: Context) {
         val location = headers["location"].orEmpty()
         if (!BrowserResolver.isHttp(location) || !headers["st"].orEmpty().contains("MediaRenderer:")) continue
         if (receiverHost(location) != receiverHost(literal)) continue
-        found.putIfAbsent(headers["usn"] ?: location, location)
+        val id = headers["usn"] ?: location
+        found.getOrPut(id) { async { describe(id, location, DeviceType.DEVICE_TYPE_DLNA, deadline) } }
       }
     }
-    return found.mapNotNull { (id, location) -> describe(id, location, DeviceType.DEVICE_TYPE_DLNA) }
+    found.values.awaitAll().filterNotNull()
   }
 
   // A saved renderer is read again at its description URL, and kept only when its UDN is the same.
-  private fun savedRenderer(remembered: Device): Device? {
+  private suspend fun savedRenderer(remembered: Device, deadline: Long): Device? {
     if (remembered.type != DeviceType.DEVICE_TYPE_DLNA || !BrowserResolver.isHttp(remembered.address)) return null
     val usn = remembered.id.removePrefix("dlna:")
     val udn = rendererUdn(remembered.id) ?: return null
-    return describe(usn, remembered.address, DeviceType.DEVICE_TYPE_DLNA, udn)
+    return describe(usn, remembered.address, DeviceType.DEVICE_TYPE_DLNA, deadline, udn)
   }
 
   // Each protocol on its own port: AirPlay and FCast by unicast DNS-SD, Cast by its setup API, DLNA by SSDP.
-  private suspend fun direct(host: String, remembered: Device?): List<Device> = coroutineScope {
+  private suspend fun direct(host: String, remembered: Device?, deadline: Long): List<Device> = coroutineScope {
     val address = InetAddress.getByName(host)
     val literal = address.hostAddress.orEmpty().substringBefore('%')
     listOf(
@@ -308,11 +306,11 @@ class DeviceDiscovery(private val context: Context) {
             )
           }
         },
-        async { attempt { ssdpAt(address) } },
+        async { attempt { ssdpAt(address, deadline) } },
         async {
           attempt {
             listOfNotNull(
-              remembered?.takeIf { receiverHost(it.address) == host }?.let(::savedRenderer)
+              remembered?.takeIf { receiverHost(it.address) == host }?.let { savedRenderer(it, deadline) }
             )
           }
         },
@@ -321,48 +319,42 @@ class DeviceDiscovery(private val context: Context) {
       .flatMap { it.getOrNull().orEmpty() }
   }
 
-  private fun describe(id: String, location: String, family: DeviceType, udn: String? = null): Device? {
+  // What a receiver says of itself, read for DESCRIPTION_MS at most and never past the search's deadline.
+  private suspend fun describe(
+    id: String,
+    location: String,
+    family: DeviceType,
+    deadline: Long,
+    udn: String? = null,
+  ): Device? {
+    val url = location.toHttpUrlOrNull() ?: return null
     val started = android.os.SystemClock.elapsedRealtime()
-    try {
-      val connection = URL(location).openConnection() as HttpURLConnection
-      connection.connectTimeout = 500
-      connection.readTimeout = 500
-      connection.instanceFollowRedirects = false
-      val name =
-        try {
-          connection.inputStream.use { input ->
-            val bytes = com.muratoreware.castorandroid.data.Rpc.readLimited(input, 1_048_576)
-            val parser = Xml.newPullParser()
-            parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false)
-            parser.setInput(bytes.inputStream(), null)
-            var label = ""
-            var described: String? = null
-            while (parser.next() != XmlPullParser.END_DOCUMENT) {
-              if (parser.eventType != XmlPullParser.START_TAG) continue
-              if (parser.name == "friendlyName" && label.isEmpty()) label = parser.nextText()
-              else if (parser.name == "UDN" && described == null) described = parser.nextText().trim()
-              if (label.isNotEmpty() && (udn == null || described != null)) break
-            }
-            // A reused address must not stand in for the saved renderer.
-            if (udn != null && !udn.equals(described, ignoreCase = true)) return null
-            label.ifBlank { URI(location).host }
-          }
-        } finally {
-          connection.disconnect()
+    val call = describingClient.newCall(Request.Builder().url(url).build())
+    call.timeout().timeout((deadline - started).coerceIn(1, DESCRIPTION_MS), TimeUnit.MILLISECONDS)
+    val name =
+      answer(call, { unread(location, started, it) }) { response ->
+        if (response.code >= 400) throw java.io.IOException("HTTP ${response.code}")
+        val bytes = com.muratoreware.castorandroid.data.Rpc.readLimited(response.body.byteStream(), 1_048_576)
+        val parser = Xml.newPullParser()
+        parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false)
+        parser.setInput(bytes.inputStream(), null)
+        var label = ""
+        var described: String? = null
+        while (parser.next() != XmlPullParser.END_DOCUMENT) {
+          if (parser.eventType != XmlPullParser.START_TAG) continue
+          if (parser.name == "friendlyName" && label.isEmpty()) label = parser.nextText()
+          else if (parser.name == "UDN" && described == null) described = parser.nextText().trim()
+          if (label.isNotEmpty() && (udn == null || described != null)) break
         }
-      return Device.newBuilder()
-        .setId(id)
-        .setName(name)
-        .setType(family)
-        .setAddress(location)
-        .build()
-    } catch (failure: java.io.IOException) {
-      unread(location, started, failure)
-      return null
-    } catch (failure: org.xmlpull.v1.XmlPullParserException) {
-      unread(location, started, failure)
-      return null
-    }
+        // A reused address must not stand in for the saved renderer.
+        if (udn != null && !udn.equals(described, ignoreCase = true)) null else label.ifBlank { url.host }
+      } ?: return null
+    return Device.newBuilder()
+      .setId(id)
+      .setName(name)
+      .setType(family)
+      .setAddress(location)
+      .build()
   }
 
   private fun unread(location: String, started: Long, failure: Exception) {
@@ -498,8 +490,15 @@ class DeviceDiscovery(private val context: Context) {
         }
       }
 
-    // Unicast searches of announced hosts end within the 5 s a search has, which mDNS itself takes 4 s of.
     internal const val LOG_TAG = "CastorDiscovery"
+
+    // The engine waits 5 s for a search (its network timeout) and hears nothing of one that takes longer.
+    private const val SEARCH_MS = 4_700L
+
+    // A TV on a busy Wi-Fi or just waking can take seconds to describe itself; most answer a search within one.
+    private const val DESCRIPTION_MS = 3_000L
+
+    // Unicast searches of announced hosts end within the time a search has, which mDNS itself takes 4 s of.
     internal const val ANNOUNCED_WINDOW_MS = 4_500L
 
     // Asks each announced host once, skipping those asked otherwise, until the window closes: a host announced too late
@@ -533,18 +532,29 @@ class DeviceDiscovery(private val context: Context) {
     // A unicast search waits this long for its answer; a host announced with less time left is not asked.
     private const val UNICAST_ANSWER_MS = 1_500L
 
-    // What a search found at `at`, when it holds the device the engine looks for and is recent enough to stand for a
-    // new search; null when a search must run.
-    internal fun foundLately(wanted: String, found: List<Device>?, at: Long, now: Long): List<Device>? =
-      found?.takeIf { wanted.isNotEmpty() && now - at < FOUND_LATELY_MS && listed(it).any { device -> device.id == wanted } }
+    // The devices found lately, when the one the engine looks for is among them and so stands for a new search; null
+    // when a search must run.
+    internal fun foundLately(wanted: String, seen: List<Seen>, now: Long): List<Device>? =
+      seen
+        .filter { now - it.at < FOUND_LATELY_MS }
+        .map { it.device }
+        .takeIf { wanted.isNotEmpty() && listed(it).any { device -> device.id == wanted } }
 
     // As long as the engine trusts a device it saw (its seenDeviceTTL).
-    private const val FOUND_LATELY_MS = 10 * 60_000L
+    internal const val FOUND_LATELY_MS = 10 * 60_000L
 
-    // The last search that ended, the app's or the engine's, in this run of Castor: the app and its engine share it.
-    private class Search(val at: Long, val found: List<Device>)
+    // A device and when it was last found.
+    internal class Seen(val device: Device, val at: Long)
 
-    @Volatile private var lastSearch: Search? = null
+    // What the searches of this run of Castor found, the app's and the engine's, which share it. The picker searches
+    // again and again and keeps a TV one search missed: so must this, or a cast to that TV would search for it anew.
+    @Volatile private var seen: List<Seen> = emptyList()
+
+    internal fun seenAfter(seen: List<Seen>, found: List<Device>, now: Long): List<Seen> =
+      found.map { Seen(it, now) } +
+        seen.filter { old ->
+          now - old.at < FOUND_LATELY_MS && found.none { it.type == old.device.type && it.id == old.device.id }
+        }
 
     // What a search found as the engine lists it (its ExternalDiscovery, Directory.discover and Info.Public): a
     // device of a type the engine casts to, with an id and an address; its id is the type's name, a colon and the
@@ -586,7 +596,43 @@ class DeviceDiscovery(private val context: Context) {
         .followRedirects(false)
         .followSslRedirects(false)
         .retryOnConnectionFailure(false)
+        // No connection is kept for the next search: the TV may have closed it by then, and nothing is retried.
+        .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
         .build()
+
+    // Each call sets how long it may take in all, which alone limits it.
+    private val describingClient =
+      knownClient.newBuilder()
+        .connectTimeout(DESCRIPTION_MS, TimeUnit.MILLISECONDS)
+        .readTimeout(DESCRIPTION_MS, TimeUnit.MILLISECONDS)
+        .build()
+
+    // What read makes of a call's response; null, once failed has heard why, when the call or read fails. The call ends
+    // with the coroutine that waits for it, and then nobody is told.
+    private suspend fun <T : Any> answer(call: Call, failed: (Exception) -> Unit = {}, read: (Response) -> T?): T? =
+      suspendCancellableCoroutine { continuation ->
+        continuation.invokeOnCancellation { call.cancel() }
+        fun fail(error: Exception) {
+          if (!continuation.isActive) return
+          failed(error)
+          continuation.resume(null)
+        }
+        call.enqueue(
+          object : Callback {
+            override fun onFailure(call: Call, e: java.io.IOException) = fail(e)
+
+            override fun onResponse(call: Call, response: Response) {
+              val found =
+                try {
+                  response.use(read)
+                } catch (error: Exception) {
+                  return fail(error)
+                }
+              if (continuation.isActive) continuation.resume(found)
+            }
+          }
+        )
+      }
 
     internal suspend fun rememberedChromecast(
       remembered: Device?,
@@ -621,39 +667,19 @@ class DeviceDiscovery(private val context: Context) {
         val endpoint = URI("http", null, host, 8008, "/setup/eureka_info", null, null).toASCIIString()
         client.newCall(Request.Builder().url(endpoint).header("Accept", "application/json").build())
       }.getOrNull() ?: return null
-      return suspendCancellableCoroutine { continuation ->
-        continuation.invokeOnCancellation { call.cancel() }
-        call.enqueue(object : Callback {
-          override fun onFailure(call: Call, e: java.io.IOException) {
-            if (continuation.isActive) continuation.resume(null)
-          }
-
-          override fun onResponse(call: Call, response: Response) {
-            val found = try {
-              response.use {
-                if (!it.isSuccessful) return@use null
-                val bytes = com.muratoreware.castorandroid.data.Rpc.readLimited(it.body.byteStream(), 65_536)
-                val info = JSONObject(bytes.toString(Charsets.UTF_8))
-                val id = castIdentity(info.optString("ssdp_udn")) ?: return@use null
-                Socket().use { socket -> socket.connect(InetSocketAddress(host, port), 500) }
-                Device.newBuilder()
-                  .setId(id)
-                  .setName(info.optString("name"))
-                  .setType(DeviceType.DEVICE_TYPE_CHROMECAST)
-                  .setAddress(URI("http", null, host, port, null, null, null).rawAuthority)
-                  .build()
-              }
-            } catch (_: java.io.IOException) {
-              null
-            } catch (_: JSONException) {
-              null
-            } catch (_: IllegalStateException) {
-              // The bounded reader rejects oversized descriptions before JSON parsing.
-              null
-            }
-            if (continuation.isActive) continuation.resume(found)
-          }
-        })
+      return answer(call) { response ->
+        if (!response.isSuccessful) return@answer null
+        // The bounded reader rejects oversized descriptions before JSON parsing.
+        val bytes = com.muratoreware.castorandroid.data.Rpc.readLimited(response.body.byteStream(), 65_536)
+        val info = JSONObject(bytes.toString(Charsets.UTF_8))
+        val id = castIdentity(info.optString("ssdp_udn")) ?: return@answer null
+        Socket().use { socket -> socket.connect(InetSocketAddress(host, port), 500) }
+        Device.newBuilder()
+          .setId(id)
+          .setName(info.optString("name"))
+          .setType(DeviceType.DEVICE_TYPE_CHROMECAST)
+          .setAddress(URI("http", null, host, port, null, null, null).rawAuthority)
+          .build()
       }
     }
 

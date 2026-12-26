@@ -16,8 +16,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -276,6 +278,10 @@ internal fun TvPicker(
   refresh: (String?) -> Unit,
   describe: (List<SavedTv>) -> Unit,
   select: (SavedTv) -> Unit,
+  // The TV a cast is waiting for, which the last searches missed: the TV chosen here is cast to in its place.
+  missing: String? = null,
+  // Told whether the user is past the list, choosing how to reach a TV or typing its address.
+  choosing: (Boolean) -> Unit = {},
   // The FCast receivers paired by their codes, and how a new pairing is kept.
   pairings: List<FCastPairing> = emptyList(),
   pair: (FCastPairing) -> Unit = {},
@@ -299,6 +305,7 @@ internal fun TvPicker(
     if (state.discoveryComplete && !state.discovering) discoveredTvs(state.devices, saved)
     else emptyList()
   val selected = televisions.firstOrNull { it.host == selectedHost }
+  LaunchedEffect(manual, selected == null) { choosing(manual || selected != null) }
   GlassSheet(dismiss) {
     Column(
       Modifier.fillMaxWidth()
@@ -500,7 +507,20 @@ internal fun TvPicker(
             }
         }
         else -> {
-          if (state.discovering) {
+          if (missing != null) {
+            Text(
+              stringResource(R.string.missing_tv_title, missing),
+              style = MaterialTheme.typography.titleMedium,
+              modifier = Modifier.testTag("missing-tv").semantics { liveRegion = LiveRegionMode.Polite },
+            )
+            Text(
+              stringResource(R.string.missing_tv_message),
+              style = MaterialTheme.typography.bodyMedium,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          // The picker looks for TVs for as long as it is open.
+          if (state.ready) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
             Text(stringResource(R.string.searching), style = MaterialTheme.typography.bodyMedium)
           }
@@ -726,6 +746,27 @@ internal fun PlaybackSettings(
       ) {
         Text(stringResource(R.string.save))
       }
+    }
+  }
+}
+
+// Shown while a cast waits for its TV to answer; it closes by itself once the TV is found.
+@Composable
+internal fun WaitingForTv(tv: String, cancel: () -> Unit) {
+  GlassDialog(cancel) {
+    Text(
+      stringResource(R.string.waiting_tv_title, tv),
+      style = MaterialTheme.typography.headlineSmall,
+      modifier = Modifier.testTag("waiting-tv").semantics { heading() },
+    )
+    LinearProgressIndicator(Modifier.fillMaxWidth())
+    Text(
+      stringResource(R.string.waiting_tv_message),
+      style = MaterialTheme.typography.bodyMedium,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    GlassButton(onClick = cancel, modifier = Modifier.fillMaxWidth().testTag("waiting-tv-cancel")) {
+      Text(stringResource(R.string.pair_cancel))
     }
   }
 }

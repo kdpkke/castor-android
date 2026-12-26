@@ -117,6 +117,14 @@ internal fun tvNameAt(address: String, devices: List<Device>): String? {
   )
 }
 
+// What the open picker lists after its last searches, given newest first. One search can miss a TV that is there, so a
+// device leaves the list only once none of them found it. Devices keep the place they are shown at, so the list does
+// not move under a finger; the ones just found come last.
+internal fun keptDevices(searches: List<List<Device>>, shown: List<Device>): List<Device> {
+  val places = shown.withIndex().associate { (place, device) -> device.id to place }
+  return searches.flatten().distinctBy { it.id }.sortedBy { places[it.id] ?: Int.MAX_VALUE }
+}
+
 // Discovery keeps protocol identities separate. Only the picker groups services at the same host.
 internal fun discoveredTvs(devices: List<Device>, saved: SavedTv?): List<DiscoveredTv> {
   val confirmed = saved?.available(devices)

@@ -129,6 +129,10 @@
     <string name="browser_protection_failed">uBlock Origin e AdGuard non sono riusciti ad avviare i filtri, quindi la pagina non è stata aperta. %1$s</string>
     <string name="tv_checking">Verifica che la TV sia ancora in rete…</string>
     <string name="tv_not_found">Non trovata su questa rete. Scegli un’altra TV o ripeti la ricerca.</string>
+    <string name="waiting_tv_title">In attesa che %1$s risponda</string>
+    <string name="waiting_tv_message">Se è spenta, accendila. Il video parte da solo appena la TV viene trovata.</string>
+    <string name="missing_tv_title">%1$s non trovata. Scegline un’altra.</string>
+    <string name="missing_tv_message">Il video parte sulla TV che scegli, o da solo su questa se risponde.</string>
     <string name="choose_video">Scegli video</string>
     <string name="on_this_device">Su questo dispositivo</string>
     <string name="remove_video">Rimuovi video</string>

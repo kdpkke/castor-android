@@ -66,6 +66,27 @@ class DeviceDiscoveryTest {
   }
 
   @Test(timeout = 15_000)
+  fun aTvThatClosedTheConnectionOfTheLastSearchAnswersTheNextOne() = runBlocking {
+    // The open picker asks again every few seconds: a connection kept from one search may be closed by the next.
+    MockWebServer().use { info ->
+      ServerSocket(0).use { cast ->
+        repeat(2) {
+          info.enqueue(
+            MockResponse()
+              .setSocketPolicy(SocketPolicy.DISCONNECT_AT_END)
+              .setBody("""{"name":"Living room","ssdp_udn":"$id"}""")
+          )
+        }
+        val client = client(info)
+        for (search in 1..2) {
+          assertNotNull("Search $search", DeviceDiscovery.chromecastAt("127.0.0.1", cast.localPort, client))
+          delay(300)
+        }
+      }
+    }
+  }
+
+  @Test(timeout = 15_000)
   fun aReusedAddressOrInvalidDescriptionCannotImpersonateTheSavedTv() = runBlocking {
     for (body in listOf(
       """{"name":"Saved TV","ssdp_udn":"ffeeddcc-bbaa-0099-8877-665544332211"}""",
@@ -107,16 +128,26 @@ class DeviceDiscoveryTest {
         .setType(DeviceType.DEVICE_TYPE_DLNA)
         .setAddress("http://192.0.2.20:1177/")
         .build()
-    val found = listOf(tv)
     val wanted = "dlna:${tv.id}"
     val minute = 60_000L
-    assertEquals(found, DeviceDiscovery.foundLately(wanted, found, at = 0, now = 9 * minute))
+    val seen = DeviceDiscovery.seenAfter(emptyList(), listOf(tv), now = 0)
+    assertEquals(listOf(tv), DeviceDiscovery.foundLately(wanted, seen, now = 9 * minute))
     // Past the ten minutes the engine itself trusts a device it saw, or for another device, a search runs.
-    assertNull(DeviceDiscovery.foundLately(wanted, found, at = 0, now = 10 * minute))
-    assertNull(DeviceDiscovery.foundLately("dlna:uuid:another", found, at = 0, now = minute))
+    assertNull(DeviceDiscovery.foundLately(wanted, seen, now = 10 * minute))
+    assertNull(DeviceDiscovery.foundLately("dlna:uuid:another", seen, now = minute))
     // Every device, as it is now, is always searched for.
-    assertNull(DeviceDiscovery.foundLately("", found, at = 0, now = minute))
-    assertNull(DeviceDiscovery.foundLately(wanted, null, at = 0, now = minute))
+    assertNull(DeviceDiscovery.foundLately("", seen, now = minute))
+    assertNull(DeviceDiscovery.foundLately(wanted, emptyList(), now = minute))
+
+    // The picker still lists a TV its last search missed: a cast to it is answered too, for as long as when it was
+    // found allows, and at the address it was last found at.
+    val other = tv.toBuilder().setId("uuid:other").setAddress("http://192.0.2.30:1177/").build()
+    val missed = DeviceDiscovery.seenAfter(seen, listOf(other), now = 5 * minute)
+    assertEquals(listOf(other, tv), DeviceDiscovery.foundLately(wanted, missed, now = 9 * minute))
+    assertNull(DeviceDiscovery.foundLately(wanted, missed, now = 10 * minute))
+    val moved = tv.toBuilder().setAddress("http://192.0.2.21:1177/").build()
+    val again = DeviceDiscovery.seenAfter(missed, listOf(moved), now = 6 * minute)
+    assertEquals(listOf(moved, other), DeviceDiscovery.foundLately(wanted, again, now = 15 * minute - 1))
   }
 
   @Test

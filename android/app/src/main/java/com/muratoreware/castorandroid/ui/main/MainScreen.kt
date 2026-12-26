@@ -178,20 +178,32 @@ fun MainScreen(
   // One search can miss a TV that is there: Wi-Fi drops multicast, and a TV saving power answers late. The TV the
   // user chose is searched for once more before Castor says it is not on this network. The screen keeps that it
   // searched again when it is recreated, as on a rotation, so that the finished search is not started once more.
+  // The open picker, and a cast waiting for its TV, go on searching by themselves: only once they are closed is the TV
+  // searched for again, unless it was.
   val missedOnce = tv != null && !tv.manual && searched && found == null
   var searchedAgain by rememberSaveable(tv?.id, tv?.address) { mutableStateOf(false) }
-  LaunchedEffect(missedOnce) {
-    if (missedOnce && !searchedAgain && state.ready) {
+  var sheet by rememberSaveable { mutableStateOf<String?>(null) }
+  val picking = sheet == "tv"
+  // A cast asked for while the chosen TV does not answer waits for it, and starts once it is found. A video shared or
+  // chosen meanwhile is another cast, which nobody asked for yet.
+  var waiting by rememberSaveable(sharedUrl, selectedVideo?.uri?.toString()) { mutableStateOf(false) }
+  // The user is choosing how to reach another TV in the picker, or typing its address.
+  var choosing by remember { mutableStateOf(false) }
+  val looking = picking || waiting
+  // As Android's Wi-Fi panel does for networks, Castor looks for TVs for as long as it is open and on screen.
+  LaunchedEffect(lifecycle, looking, state.ready) {
+    if (looking && state.ready) lifecycle.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { viewModel.listen() }
+  }
+  LaunchedEffect(missedOnce, looking) {
+    if (missedOnce && !searchedAgain && !looking && state.ready) {
       searchedAgain = true
-      Log.i(DebugLog.APP_TAG, "The chosen TV was not found by the search: searching once more")
-      viewModel.discover(restart = true)
+      if (!state.listened) {
+        Log.i(DebugLog.APP_TAG, "The chosen TV was not found by the search: searching once more")
+        viewModel.discover(restart = true)
+      }
     }
   }
   val tvMissing = missedOnce && searchedAgain
-  // Receivers saved before identities only have an address that may be stale: wait for a search. A choice anchored
-  // to its TV's identity waits too: its own id proves nothing until that TV is found.
-  val tvUnconfirmed =
-    tv != null && !tv.manual && (tv.id.isBlank() || tv.pairedFor.isNotEmpty()) && found == null
   LaunchedEffect(state.ready, tv?.manual) {
     if (state.ready && tv != null && !tv.manual && !state.discoveryComplete) viewModel.discover()
   }
@@ -199,7 +211,6 @@ fun MainScreen(
   var height by rememberSaveable { mutableStateOf(options.height()) }
   var subtitles by rememberSaveable { mutableStateOf(options.subtitles()) }
   var preferDirectDlna by rememberSaveable { mutableStateOf(options.preferDirectDlna()) }
-  var sheet by rememberSaveable { mutableStateOf<String?>(null) }
   var settingsCastId by rememberSaveable { mutableStateOf<String?>(null) }
   var menu by remember { mutableStateOf(false) }
   var debugMode by remember { mutableStateOf(DebugLog.enabled(context)) }
@@ -224,6 +235,42 @@ fun MainScreen(
       "auto" -> stringResource(R.string.subtitles_auto)
       else -> subtitles.uppercase(java.util.Locale.ROOT)
     }
+
+  fun castTo(receiver: SavedTv) {
+    // A receiver scanned as needing encryption is never cast to in the clear.
+    if (fcastBlocked(receiver, discoveredTvs(state.devices, null), knownPairings)) {
+      viewModel.fail(IllegalStateException(encryptedReceiver))
+      return
+    }
+    if (selectedVideo != null || !mode.isPage(url.trim())) browser?.dismissPage()
+    viewModel.cast(
+      url.trim(),
+      mode.isPage(url.trim()),
+      receiver.target(),
+      height,
+      subtitles,
+      receiverName = receiver.name,
+      subtitleLanguage = options.language().tag,
+      localVideo = selectedVideo,
+      automatic = mode == VideoSourceMode.Automatic,
+      preferDirectDlna = preferDirectDlna,
+    )
+  }
+  LaunchedEffect(waiting, searched, found, state.listened, picking, choosing, state.ready, state.recovering) {
+    if (!waiting || !state.ready || state.recovering) return@LaunchedEffect
+    // The search this cast began may not be on screen yet: what an earlier one found says nothing of the TV now.
+    if (!viewModel.uiState.value.discoveryComplete) return@LaunchedEffect
+    if (found != null) {
+      // Not while the user is choosing another TV instead.
+      if (picking && choosing) return@LaunchedEffect
+      waiting = false
+      if (picking) sheet = null
+      castTo(found)
+    } else if (searched && state.listened) {
+      // Two searches missed it: the user can choose another, while Castor goes on looking for this one.
+      sheet = "tv"
+    }
+  }
 
   Scaffold(
     containerColor = Color.Transparent,
@@ -374,23 +421,12 @@ fun MainScreen(
                 prominent = true,
                 onClick = {
                   tv?.let {
-                    // A receiver scanned as needing encryption is never cast to in the clear.
-                    if (fcastBlocked(it, discoveredTvs(state.devices, null), knownPairings))
-                      viewModel.fail(IllegalStateException(encryptedReceiver))
+                    // An address entered by hand is used as it is; any other TV is cast to only once it is found.
+                    if (it.manual || (found != null && !viewModel.foundLongAgo())) castTo(it)
                     else {
-                      if (selectedVideo != null || !mode.isPage(url.trim())) browser?.dismissPage()
-                      viewModel.cast(
-                        url.trim(),
-                        mode.isPage(url.trim()),
-                        it.target(),
-                        height,
-                        subtitles,
-                        receiverName = it.name,
-                        subtitleLanguage = options.language().tag,
-                        localVideo = selectedVideo,
-                        automatic = mode == VideoSourceMode.Automatic,
-                        preferDirectDlna = preferDirectDlna,
-                      )
+                      DebugLog.searched()
+                      if (!state.discovering) viewModel.discover()
+                      waiting = true
                     }
                   }
                 },
@@ -401,9 +437,7 @@ fun MainScreen(
                     !selectingVideo &&
                     validUrl &&
                     tv != null &&
-                    tvOccupied == null &&
-                    !tvMissing &&
-                    !tvUnconfirmed,
+                    tvOccupied == null,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("cast-action"),
               ) {
                 if (state.submitting)
@@ -849,11 +883,15 @@ fun MainScreen(
       browse = logs?.let { { pickLog.launch(arrayOf("text/plain")) } },
     )
   }
-  if (sheet == "tv")
+  if (waiting && !picking) WaitingForTv(tv?.name.orEmpty()) { waiting = false }
+  if (picking)
     TvPicker(
       state.copy(verdicts = savedVerdicts + state.verdicts),
       tv,
-      { sheet = null },
+      {
+        sheet = null
+        waiting = false
+      },
       { host ->
         DebugLog.searched()
         host?.let(options::searchedHost)
@@ -863,7 +901,13 @@ fun MainScreen(
       select = { selected ->
         saveTv(selected)
         sheet = null
+        if (waiting) {
+          waiting = false
+          castTo(selected)
+        }
       },
+      missing = tv?.name?.takeIf { waiting },
+      choosing = { choosing = it },
       pairings = knownPairings,
       pair = { made ->
         if (made.identities.isEmpty()) fcastSession = withPairing(fcastSession, made)

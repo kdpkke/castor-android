@@ -11,6 +11,24 @@ class DiscoveredTvsTest {
     Device.newBuilder().setId(id).setName(name).setAddress(address).setType(type).build()
 
   @Test
+  fun aTvStaysListedInItsPlaceWhileOneOfTheLastSearchesFoundIt() {
+    fun tv(id: String, address: String = "$id:8009") =
+      device("chromecast:$id", id, address, DeviceType.DEVICE_TYPE_CHROMECAST)
+    val living = tv("living")
+    val bedroom = tv("bedroom")
+    val kitchen = tv("kitchen")
+    val shown = listOf(living, bedroom)
+    // Missed once, the first TV keeps its place; the one just found comes last, wherever the search put it.
+    val missed = keptDevices(listOf(listOf(kitchen, bedroom), shown), shown)
+    assertEquals(listOf(living, bedroom, kitchen), missed)
+    // Found by none of the last searches, it leaves the list.
+    assertEquals(listOf(bedroom), keptDevices(listOf(listOf(bedroom), emptyList()), missed))
+    // A TV that moved is listed once, where it answers now.
+    val moved = tv("living", "192.0.2.99:8009")
+    assertEquals(listOf(moved, bedroom), keptDevices(listOf(listOf(bedroom, moved), shown), shown))
+  }
+
+  @Test
   fun oneTVHasItsOwnProtocolChoicesWithoutMergingAnotherTVWithTheSameName() {
     val cast =
       device("chromecast:one", "Living room", "192.0.2.10:8009", DeviceType.DEVICE_TYPE_CHROMECAST)

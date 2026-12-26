@@ -129,6 +129,10 @@
     <string name="browser_protection_failed">uBlock Origin and AdGuard could not start filtering, so the page was not opened. %1$s</string>
     <string name="tv_checking">Checking that this TV is still on the network…</string>
     <string name="tv_not_found">Not found on this network. Choose another TV or search again.</string>
+    <string name="waiting_tv_title">Waiting for %1$s to answer</string>
+    <string name="waiting_tv_message">If it is off, turn it on. The video starts by itself as soon as the TV is found.</string>
+    <string name="missing_tv_title">%1$s was not found. Choose another TV.</string>
+    <string name="missing_tv_message">The video starts on the TV you choose, or by itself on this one if it answers.</string>
     <string name="choose_video">Choose video</string>
     <string name="on_this_device">On this device</string>
     <string name="remove_video">Remove video</string>

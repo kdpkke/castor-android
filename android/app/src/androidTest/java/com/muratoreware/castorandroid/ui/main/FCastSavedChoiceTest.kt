@@ -111,9 +111,12 @@ class FCastSavedChoiceTest {
     val model = MainScreenViewModel()
     try {
       mount(model, server)
-      compose.waitUntil(10_000) { model.uiState.value.discoveryComplete }
-      compose.onNodeWithText(context.getString(R.string.tv_not_found)).assertExists()
-      compose.onNodeWithTag("cast-action").assertIsNotEnabled()
+      compose.waitUntil(10_000) { model.uiState.value.discoveryComplete && castEnabled() }
+      // The cast waits for that TV, and once it is missed asks for another: never the TV now at its old address.
+      compose.onNodeWithTag("cast-action").performClick()
+      compose.waitUntil(10_000) { compose.onAllNodesWithTag("missing-tv").fetchSemanticsNodes().isNotEmpty() }
+      compose.onNodeWithText("Bedroom TV").assertExists()
+      compose.mainClock.advanceTimeBy(10_000)
       compose.waitForIdle()
       assertTrue(casts.isEmpty())
     } finally {

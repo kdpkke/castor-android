@@ -12,6 +12,7 @@ import com.connectrpc.Code
 import com.connectrpc.ConnectException
 import com.muratoreware.castorandroid.BrowserResolver
 import com.muratoreware.castorandroid.DebugLog
+import com.muratoreware.castorandroid.DeviceDiscovery
 import com.muratoreware.castorandroid.EngineDemand
 import com.muratoreware.castorandroid.LocalVideo
 import com.muratoreware.castorandroid.LocalVideos
@@ -22,6 +23,7 @@ import com.muratoreware.castorandroid.data.Rpc
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -71,6 +73,8 @@ data class MainScreenUiState(
   val idleNativeIncompatible: Boolean = false,
   val idlePhase: CastPhase = CastPhase.Preparing,
   val discoveryComplete: Boolean = false,
+  // The open picker has searched again since the search that began this list.
+  val listened: Boolean = false,
   val discoveryError: String? = null,
   val recovering: Boolean = false,
   // What a Native cast keeps on each receiver protocol, by verdictKey.
@@ -168,6 +172,11 @@ class MainScreenViewModel : ViewModel() {
 
   private var pairingHold: PairingHold? = null
   private var discovery: Job? = null
+  // The search now running of those the open picker makes, and what its last ones found, newest first.
+  private var listening: Job? = null
+  private var searches: List<List<Device>> = emptyList()
+  // When the last search ended, by the phone's clock.
+  private var searchedAt: Long? = null
   private var submission: Job? = null
   // The last cast asked for, cast again once the TV it was refused by is paired.
   private var lastCast: (() -> Unit)? = null
@@ -528,24 +537,32 @@ class MainScreenViewModel : ViewModel() {
       )
   }
 
+  private fun finder(): (suspend () -> List<Device>)? =
+    search ?: repository?.let { data -> suspend { data.devices() } }
+
   // restart begins again a search already running, so it also covers an address just typed.
   fun discover(restart: Boolean = false) {
-    val find = search ?: repository?.let { data -> suspend { data.devices() } } ?: return
+    val find = finder() ?: return
     if (discovery?.isActive == true) {
       if (!restart) return
       discovery?.cancel()
     }
+    listening?.cancel()
     // Known as the running search before it runs: a search that answers at once ends while being launched.
     val next = viewModelScope.launch(start = CoroutineStart.LAZY) {
+      searches = emptyList()
       uiState.value =
         uiState.value.copy(
           discovering = true,
           devices = emptyList(),
           discoveryComplete = false,
           discoveryError = null,
+          listened = false,
         )
       try {
         val devices = find()
+        searchedAt = System.currentTimeMillis()
+        searches = listOf(devices)
         uiState.value = uiState.value.copy(devices = devices)
       } catch (error: Exception) {
         if (error !is CancellationException)
@@ -558,6 +575,46 @@ class MainScreenViewModel : ViewModel() {
     }
     discovery = next
     next.start()
+  }
+
+  // Keeps looking for TVs until it is cancelled, as the picker closes: one search after another, each updating the list
+  // without hiding it. A search that discover starts takes the place of the one running, and these go on after it.
+  suspend fun listen() {
+    while (true) {
+      if (!uiState.value.discoveryComplete) discover()
+      discovery?.join()
+      delay(LISTEN_PAUSE_MILLIS)
+      if (!uiState.value.discoveryComplete) continue
+      val find = finder() ?: continue
+      coroutineScope { listening = launch { searchAgain(find) } }
+    }
+  }
+
+  // Whether the TVs listed were found too long ago to say that they still answer: a screen left open for hours keeps
+  // them. The engine too trusts a TV it saw no longer than this.
+  internal fun foundLongAgo(now: Long = System.currentTimeMillis()): Boolean =
+    searchedAt?.let { now - it >= DeviceDiscovery.FOUND_LATELY_MS } == true
+
+  private suspend fun searchAgain(find: suspend () -> List<Device>) {
+    var failure: Exception? = null
+    val found =
+      try {
+        find()
+      } catch (error: Exception) {
+        if (error is CancellationException) throw error
+        failure = error
+        emptyList()
+      }
+    searchedAt = System.currentTimeMillis()
+    searches = (listOf(found) + searches).take(KEPT_SEARCHES)
+    val devices = keptDevices(searches, uiState.value.devices)
+    uiState.value =
+      uiState.value.copy(
+        devices = devices,
+        // A search that failed says so only when it leaves no TV to choose.
+        discoveryError = failure?.takeIf { devices.isEmpty() }?.let { it.message ?: "Search failed" },
+        listened = true,
+      )
   }
 
   fun cast(
@@ -1027,6 +1084,12 @@ class MainScreenViewModel : ViewModel() {
     }
 
   companion object {
+    // Between two searches of the open picker; each one listens for about four seconds itself.
+    private const val LISTEN_PAUSE_MILLIS = 1_000L
+
+    // A TV leaves the open picker once this many searches in a row have missed it.
+    private const val KEPT_SEARCHES = 3
+
     internal fun request(
       url: String,
       page: Boolean,
