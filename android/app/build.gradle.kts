@@ -122,6 +122,36 @@ tasks.matching { it.name in setOf("packageDebug", "packageRelease", "packagePlay
   dependsOn(checkNativeRuntime)
 }
 
+// 2.6.0 was published with an engine built weeks before the fixes it announced. An engine names the commit it was built
+// from: for a release, nothing it is made of may differ from that commit.
+val checkEngineSource by tasks.registering {
+  val repository = rootDir.parentFile
+  val engines = listOf("arm64-v8a", "x86_64").map { file("src/main/jniLibs/$it/libcastor.so") }
+  val sources = listOf("cmd", "gen", "go.mod", "go.sum", "internal", "services", "third_party", "android/scripts/build-native.sh")
+  mustRunAfter(checkNativeRuntime)
+  doLast {
+    // A source archive has no history to compare with.
+    if (!repository.resolve(".git").exists()) return@doLast
+    for (engine in engines) {
+      val built =
+        Regex("vcs\\.revision=([0-9a-f]{40})").find(engine.readBytes().toString(Charsets.ISO_8859_1))?.groupValues?.get(1)
+      checkNotNull(built) { "$engine does not say which commit it was built from. Run android/scripts/build-native.sh." }
+      val git =
+        ProcessBuilder(listOf("git", "diff", "--stat", built, "--") + sources).directory(repository)
+          .redirectError(ProcessBuilder.Redirect.DISCARD).start()
+      val changed = git.inputStream.bufferedReader().readText().trim()
+      check(git.waitFor() == 0 && changed.isEmpty()) {
+        "$engine was built from $built, and its sources have changed since. Commit them, then run " +
+          "android/scripts/build-native.sh for both ABIs.\n$changed"
+      }
+    }
+  }
+}
+
+tasks.matching { it.name in setOf("packageRelease", "packagePlay", "buildPlayPreBundle") }.configureEach {
+  dependsOn(checkEngineSource)
+}
+
 kotlin {
     jvmToolchain(25)
 }

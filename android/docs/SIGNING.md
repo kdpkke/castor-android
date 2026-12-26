@@ -59,9 +59,11 @@ under the existing identity. Never generate a replacement key for each release.
 No private key or password belongs in a commit, source archive or release asset.
 Upstream synchronization and validation CI do not receive signing credentials.
 
-Build the native runtime using the [build guide](../README.md#build-on-windows), then run
+Commit everything the release contains, build the native runtime from that commit using the
+[build guide](../README.md#build-on-windows), then run
 `:app:assembleRelease :app:lintRelease` from `android/`. The release variant is
-unsigned so contributors can build without access to the maintainer's key.
+unsigned so contributors can build without access to the maintainer's key. Packaging a
+release stops when the engine was built from other sources than those committed.
 
 For example, in PowerShell 7 from `android/`, with an existing keystore and
 password file in the maintainer's protected signing directory:
