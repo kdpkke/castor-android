@@ -3,6 +3,26 @@
 Plain-language notes for each Android release. The Italian version follows the
 English one.
 
+## 2.6.1 — 2026-12-26
+
+- The casting engine is the current one. 2.6.0 was packaged by mistake with an engine from November, without the Samsung fixes and the engine update announced below; install 2.6.1 to get them.
+- The TV list keeps looking for TVs while it is open, so a TV turned on meanwhile appears by itself. The search stops when the list is closed.
+- **Cast video** waits for the TV used last when it does not answer yet, and starts by itself once it is found. When it is not found, the TV list opens to choose another.
+- A TV that is slow to answer is no longer left out of the list, and one that never answers no longer hides the others.
+- A seek that a Samsung TV refuses because it is still busy with the last one is sent again, instead of preparing the video anew for ten seconds or more.
+- When the network stops for a while, the picture quality is no longer lowered for a problem that is not the TV's.
+- A Chromecast searched for several times in a short while is no longer missed because of a connection it had closed.
+
+### Italiano
+
+- Il motore di trasmissione è quello attuale. La 2.6.0 era stata pubblicata per errore con un motore di novembre, senza le correzioni Samsung e l'aggiornamento del motore annunciati qui sotto: per averli installa la 2.6.1.
+- L'elenco delle TV continua a cercare finché è aperto, e una TV accesa nel frattempo compare da sola. La ricerca si ferma quando chiudi l'elenco.
+- **Trasmetti sulla TV** aspetta l'ultima TV usata se non risponde ancora, e parte da solo appena viene trovata. Se non viene trovata, si apre l'elenco per sceglierne un'altra.
+- Una TV lenta a rispondere non resta più fuori dall'elenco, e una che non risponde mai non nasconde più le altre.
+- Uno spostamento che una TV Samsung rifiuta perché è ancora occupata con il precedente viene ripetuto, invece di preparare di nuovo il video per dieci secondi o più.
+- Quando la rete si ferma per un po', la qualità non viene più abbassata per un problema che non è della TV.
+- Una Chromecast cercata più volte in poco tempo non viene più persa per una connessione che la TV aveva chiuso.
+
 ## 2.6.0 — 2026-12-26
 
 - Samsung TVs can pause, both original files and streams Castor converts, and resume from the same point.
