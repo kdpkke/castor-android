@@ -25,31 +25,40 @@ import (
 func (s *preparation) composed(shape compose.Shape) compose.Kind {
 	forwardReason := shape.OriginalForwardReason()
 	kind := compose.For(shape)
-	if (shape.Delivery == compose.DeliveryPreferDirect || shape.Delivery == compose.DeliveryRedirect) && shape.Program.Start > 0 && s.attempt.Timeline().Length() > 0 {
-		// The opted-in renderer can try the whole file and seek; if it refuses,
-		// recovery prepares a phone-served stream at the original offset.
-		shape.Program.Start = 0
-		if whole := compose.For(shape); whole.DeviceFetches() {
-			kind = whole
-		}
-	}
 	primary, _ := s.attempt.Program.PrimaryInput()
 	probe, _ := s.attempt.Program.Measurement()
+	start, length := s.attempt.Program.Start, s.attempt.Timeline().Length()
+	if start > 0 && length > 0 {
+		// A cast that begins further in, where the viewer moved it or changed its settings, is still the whole file to a
+		// renderer that loads it and seeks: a stream made from there would leave its subtitles behind. If it refuses,
+		// recovery prepares a phone-served stream at the original offset.
+		shape.Program.Start = 0
+		optedIn := shape.Delivery == compose.DeliveryPreferDirect || shape.Delivery == compose.DeliveryRedirect
+		switch whole := compose.For(shape); {
+		case optedIn && whole.DeviceFetches():
+			kind = whole
+		case whole == compose.Forward && !shape.Device.SelfFetch:
+			kind, forwardReason = whole, "eligible, resumed by the device"
+		}
+	}
 	matching, text, subtitleReason := s.embedded(shape, probe)
 	if len(matching) > 0 && !shape.Device.SelfFetch && primary.ContentType == media.MKV &&
 		shape.Device.CanPlaySourceIn(media.MKV, probe) && !kind.Original() {
 		// Prefer the untouched file when it fits the requested settings and can carry the subtitles.
 		original := shape
-		original.Program.Start = s.attempt.Program.Start
+		original.Program.Start = start
+		if length > 0 || probe.Duration > start {
+			original.Program.Start = 0
+		}
 		original.PreserveSource = true
 		if compose.For(original) == compose.Forward {
 			kind, forwardReason = compose.Forward, "requested embedded subtitles kept in original"
 		}
 	}
-	s.fetchesWhole = kind.DeviceFetches()
+	s.fetchesWhole = kind.Original()
 	s.originalSubtitles = kind.Original() && len(matching) > 0 && !shape.Device.SelfFetch && primary.ContentType == media.MKV
 	s.remuxSubtitles = nil
-	if !kind.Original() && len(text) > 0 {
+	if !kind.Original() && len(text) > 0 && !s.attempt.Unmoved {
 		kind, s.remuxSubtitles = compose.Remux, text
 	}
 	// Requested transcription needs a buffered PCM feed when there are no usable source subtitles.
@@ -73,8 +82,8 @@ func (s *preparation) composed(shape compose.Shape) compose.Kind {
 	return kind
 }
 
-// begins is where in the program what the device is handed starts: a device that fetches the whole source is handed it
-// from its start, and seeks.
+// begins is where in the program what the device is handed starts: a device that plays the source's own file is handed
+// it from its start, and seeks.
 func (s *preparation) begins() time.Duration {
 	if s.fetchesWhole {
 		return 0
@@ -100,7 +109,7 @@ func (s *preparation) original(kind compose.Kind, captions []media.Caption) (*ur
 		return nil, nil, fmt.Errorf("source handoff has no primary input")
 	}
 	source := handoff{Timeline: s.timeline(), ContentType: primary.ContentType, Direct: kind.DeviceFetches()}
-	if start := s.attempt.Program.Start; source.Direct && start > 0 {
+	if start := s.attempt.Program.Start; s.fetchesWhole && start > 0 {
 		// The device loads the whole source and seeks to where the attempt begins.
 		source.ResumeAt = start
 		source.Timeline = playback.Finite(source.Length() + start)

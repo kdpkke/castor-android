@@ -9,6 +9,7 @@ import (
 	"google.golang.org/protobuf/types/known/durationpb"
 
 	castorv1 "github.com/stupside/castor/gen/castor/v1"
+	"github.com/stupside/castor/services/mediaserver/internal/cast/recovery"
 	"github.com/stupside/castor/services/mediaserver/internal/lend"
 	"github.com/stupside/castor/services/mediaserver/internal/media"
 )
@@ -30,7 +31,7 @@ func (c *cast) hold(ctx context.Context, held bool) error {
 			return nil
 		}
 		at := *c.parked
-		if err := c.move(ctx, at, false); err != nil {
+		if err := c.move(ctx, recovery.Seek{At: at}); err != nil {
 			return err
 		}
 		c.parked = nil
@@ -44,7 +45,7 @@ func (c *cast) hold(ctx context.Context, held bool) error {
 	}
 	at := d.Where()
 	slog.InfoContext(ctx, "the device has no pause of its own, so castor stops it and prepares the cast again from there once the viewer resumes", "at", at, "error", err)
-	if err := c.move(ctx, at, true); err != nil {
+	if err := c.move(ctx, recovery.Seek{At: at, Hold: true}); err != nil {
 		return err
 	}
 	c.park(at)

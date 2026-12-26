@@ -39,7 +39,7 @@ func handoffStream() *source.Stream {
 	return c
 }
 
-func TestAnOptedInDirectFileResumesOnItsFullTimeline(t *testing.T) {
+func TestAnOriginalFileResumesOnItsFullTimeline(t *testing.T) {
 	const start = 42 * time.Second
 	const duration = 5 * time.Minute
 	caps := outputtest.ChromecastLike(media.MP4)
@@ -47,15 +47,17 @@ func TestAnOptedInDirectFileResumesOnItsFullTimeline(t *testing.T) {
 	stream := handoffStream()
 	program := programFromStream(t, stream)
 	program.Start = start
-	for _, delivery := range []compose.DeliveryPreference{compose.DeliveryPreferDirect, compose.DeliveryRedirect} {
+	declared := direct{}
+	for _, delivery := range []compose.DeliveryPreference{compose.DeliveryPreferDirect, compose.DeliveryRedirect, compose.DeliveryAuto, compose.DeliveryForward} {
 		t.Run(string(delivery), func(t *testing.T) {
 			dev := &fakeDevice{caps: caps, ended: true}
 			var published atomic.Int64
 			var publisher output.Publisher = countedPublisher{asked: &published}
-			if delivery == compose.DeliveryRedirect {
+			direct := delivery == compose.DeliveryPreferDirect || delivery == compose.DeliveryRedirect
+			if delivery != compose.DeliveryPreferDirect {
 				publisher = outputtest.Loopback{}
 			}
-			cast := Cast{Timelines: direct{}, Outputs: outputtest.Factory(), PreserveSource: true, Device: dev, Publisher: publisher}
+			cast := Cast{Timelines: declared, Outputs: outputtest.Factory(), PreserveSource: true, Device: dev, Publisher: publisher}
 			out := cast.Run(t.Context(), recovery.Attempt{
 				Program: program, Origin: source.Origin{Duration: duration}, Delivery: delivery,
 			})
@@ -63,11 +65,11 @@ func TestAnOptedInDirectFileResumesOnItsFullTimeline(t *testing.T) {
 				t.Fatal(out.Err)
 			}
 			src, ok := dev.handed.Stream.(playback.Source)
-			if !ok || !src.Direct || src.ResumeAt != start || src.Length() != duration || dev.handed.Begins != 0 {
+			if !ok || src.Direct != direct || src.ResumeAt != start || src.Length() != duration || dev.handed.Begins != 0 {
 				t.Fatalf("wanted the complete origin and a resume at %v; handed %#v (%#v)", start, dev.handed, src)
 			}
 			if delivery == compose.DeliveryPreferDirect && (dev.handed.URL.String() != stream.URL.String() || published.Load() != 0) ||
-				delivery == compose.DeliveryRedirect && dev.handed.URL.Path != "/source.mp4" {
+				delivery != compose.DeliveryPreferDirect && dev.handed.URL.Path != "/source.mp4" {
 				t.Fatalf("unexpected playback route for %s: %v", delivery, dev.handed.URL)
 			}
 		})

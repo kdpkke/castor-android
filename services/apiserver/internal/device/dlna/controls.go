@@ -15,11 +15,15 @@ func (s *session) Controls() device.Controls {
 	return device.Controls{Pause: true, Seek: p != nil && p.seekable}
 }
 
-// How a seek refused with 701 is sent again, and for how long: one more may be sent until then, and has its own time to
-// be answered.
+// How long a seek is waited for. A Samsung UE50RU7170 answers one once the picture is back: in 1.3 to 8.7 s, and five times
+// not within ten, while it was already reading its file from there. Given up on, it was handed the file anew, from its
+// start. Until it plays again it refuses the next seek with 701.
 const (
+	// seekPatience bounds the viewer's seek, its refusals included.
+	seekPatience   = 30 * time.Second
 	seekRetryEvery = 500 * time.Millisecond
-	seekRetryFor   = 3 * time.Second
+	// seekRetryFor is how long a renderer may refuse a seek while it says it is ready for one.
+	seekRetryFor = 6 * time.Second
 )
 
 func (s *session) Seek(ctx context.Context, at time.Duration) error {
@@ -29,9 +33,9 @@ func (s *session) Seek(ctx context.Context, at time.Duration) error {
 	}
 	// AVTransport's REL_TIME refers to the current track, including a paused one.
 	target := fmt.Sprintf("%d:%02d:%02d", int64(at/time.Hour), int64(at/time.Minute)%60, int64(at/time.Second)%60)
-	seek := func() error {
-		return s.action(ctx, "Seek", &struct{ InstanceID, Unit, Target string }{"0", "REL_TIME", target})
-	}
+	ctx, cancel := context.WithTimeout(ctx, seekPatience)
+	defer cancel()
+	seek := func() error { return s.sendHeldSeek(ctx, target, at) }
 	err := seek()
 	if upnpError(err, transitionUnavailable) {
 		err = s.seekSettled(ctx, seek, err)
@@ -51,29 +55,43 @@ func (s *session) Seek(ctx context.Context, at time.Duration) error {
 	return nil
 }
 
-// seekSettled sends a refused seek again while the renderer plays or holds its stream. A Samsung UE50RU7170 sought within
-// half a second of the last seek refused it with 701, most times, and castor then made the stream anew from there, which
-// kept the picture away for ten seconds and more.
+// seekSettled sends a refused seek again once the renderer plays or holds its stream. A Samsung UE50RU7170 sought while it
+// still loads from the last seek refuses with 701, and castor then made the stream anew from there, which kept the picture
+// away for ten seconds and more.
 func (s *session) seekSettled(ctx context.Context, seek func() error, refused error) error {
-	settling, cancel := context.WithTimeout(ctx, seekRetryFor)
-	defer cancel()
-	for upnpError(refused, transitionUnavailable) {
+	// ready is since when it may have been refusing for another reason than that it loads.
+	ready, last := time.Now(), transportState("unasked")
+	for upnpError(refused, transitionUnavailable) && time.Since(ready) < seekRetryFor {
 		select {
-		case <-settling.Done():
+		case <-ctx.Done():
 			return refused
 		case <-time.After(seekRetryEvery):
 		}
-		switch state := s.state(settling); state {
-		case statePlaying, statePaused:
-			slog.DebugContext(ctx, "the renderer refused to seek, asking again", "device", s.name(), "state", state)
+		state, busy := s.settling(ctx)
+		if state != last {
+			slog.InfoContext(ctx, "the renderer refused to seek", "device", s.name(), "state", state, "busy", busy)
+			last = state
+		}
+		switch {
+		case busy:
+			ready = time.Now()
+		case state == statePlaying, state == statePaused:
 			refused = seek()
-		case stateTransitioning, "":
-		default:
+		case state != "":
 			// It holds no stream to seek within.
 			return refused
 		}
 	}
 	return refused
+}
+
+// settling is the renderer's transport state, and whether it is still busy with what it was told before: moving, or too
+// taken up to answer.
+func (s *session) settling(ctx context.Context) (state transportState, busy bool) {
+	asking, cancel := context.WithTimeout(ctx, actionTimeout)
+	defer cancel()
+	info, err := s.transportInfo(asking)
+	return info.CurrentTransportState, info.CurrentTransportState == stateTransitioning || err != nil && asking.Err() != nil
 }
 
 // state is the renderer's transport state, empty where it does not answer.

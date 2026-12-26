@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/stupside/castor/internal/telemetry"
+	"github.com/stupside/castor/services/mediaserver/internal/cast/compose"
 	"github.com/stupside/castor/services/mediaserver/internal/media"
 	"github.com/stupside/castor/services/mediaserver/internal/source"
 )
@@ -177,6 +178,9 @@ func steer(ctx context.Context, run Runner, a Attempt, seeks <-chan Seek) (Outco
 			// The seek that resumes a cast already waiting for it has nothing left to settle.
 			resumes := held && ran == nil && timeout == nil
 			target.Try = a.Try + 1
+			if s.Refused {
+				target.Delivery, target.Unmoved = compose.DeliveryServe, true
+			}
 			next, held = &target, s.Hold
 			s.Leaving()
 			s.Accepted <- nil

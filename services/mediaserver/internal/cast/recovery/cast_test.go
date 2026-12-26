@@ -196,6 +196,23 @@ func TestARefusedDirectOriginalKeepsTheSameFile(t *testing.T) {
 	}
 }
 
+func TestAFileTheDeviceWouldNotResumeIsServedFromThere(t *testing.T) {
+	refusal := errors.New("confirming the source file resumed at 2m0s")
+	refused := Outcome{Err: refusal, Evidence: Evidence{Reached: health.Opening, PlayErr: refusal, Handoff: true}}
+	for _, delivery := range []compose.DeliveryPreference{compose.DeliveryAuto, compose.DeliveryForward} {
+		in := Intent{Turns: unheard{}, Candidates: candidates(t, "https://cdn.example/movie.mkv"), Delivery: delivery, PreserveSource: true, Start: 2 * time.Minute}
+		run := &scriptedRunner{outcomes: []Outcome{refused, delivered}}
+		if err := Cast(t.Context(), in, run, &fakeProgram{}); err != nil || len(run.seen) != 2 {
+			t.Fatalf("%s: Cast() = %v after %d attempts, want the second to deliver", delivery, err, len(run.seen))
+		}
+		if next := run.seen[1]; next.Delivery != compose.DeliveryServe || next.Program.Start != 2*time.Minute {
+			t.Errorf("%s: served as %s from %v, want a stream castor makes from 2m", delivery, next.Delivery, next.Program.Start)
+		} else if !next.Unmoved {
+			t.Errorf("%s: a device that did not take the file from there may be handed another like it", delivery)
+		}
+	}
+}
+
 func TestUnreadableLinksAreMovedPastInRankOrder(t *testing.T) {
 	in := Intent{Turns: unheard{}, Candidates: candidates(t,
 		"https://cdn.example/expired.m3u8",

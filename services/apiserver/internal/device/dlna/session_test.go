@@ -28,8 +28,9 @@ type actionTransport func(*http.Request) (*http.Response, error)
 
 func (f actionTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func TestDirectPlaybackMustReachTheRequestedResumePosition(t *testing.T) {
-	for _, reached := range []bool{true, false} {
+func TestAWholeFileMustReachTheRequestedResumePosition(t *testing.T) {
+	for _, tt := range []struct{ direct, reached bool }{{true, true}, {true, false}, {false, true}, {false, false}} {
+		reached := tt.reached
 		synctest.Test(t, func(t *testing.T) {
 			const origin = "http://192.0.2.1/video.mp4"
 			position, sought := "0:00:01", false
@@ -52,12 +53,12 @@ func TestDirectPlaybackMustReachTheRequestedResumePosition(t *testing.T) {
 			_, s.sinks = parseSinkProtocolInfo("http-get:*:video/mp4:*")
 			u, _ := url.Parse(origin)
 			play := devicetest.Source(mediav1.Container_CONTAINER_MP4)
-			play.GetSource().Direct = true
+			play.GetSource().Direct = tt.direct
 			play.GetSource().ResumeAt = durationpb.New(102 * time.Second)
 			play.GetSource().Length = &mediav1.DeviceCommand_Play_Source_Duration{Duration: durationpb.New(5 * time.Minute)}
 			err := s.Play(t.Context(), device.Playback{URL: u, Play: play})
 			if !sought || (err == nil) != reached {
-				t.Fatalf("renderer reached=%t: seek sent=%t, error=%v", reached, sought, err)
+				t.Fatalf("direct=%t, renderer reached=%t: seek sent=%t, error=%v", tt.direct, reached, sought, err)
 			}
 		})
 	}

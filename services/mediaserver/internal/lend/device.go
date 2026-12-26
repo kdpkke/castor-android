@@ -390,10 +390,11 @@ func (d *Device) Seek(ctx context.Context, at time.Duration) error {
 		return ErrNotNative
 	}
 	seek := &mediav1.DeviceCommand_Call{Operation: &mediav1.DeviceCommand_Call_Seek{Seek: &mediav1.DeviceCommand_Seek{Position: durationpb.New(within)}}}
+	// The device may take many seconds, to load its file or while castor makes the stream from there; the viewer sees the
+	// playhead there meanwhile.
+	d.at, d.saidAt = within, time.Now()
+	d.publish()
 	if d.asked != nil {
-		// Castor makes the stream from there while the device waits, which the viewer sees the playhead at meanwhile.
-		d.at, d.saidAt = within, time.Now()
-		d.publish()
 		if err := d.seekServed(ctx, seek); err != nil {
 			return err
 		}
@@ -410,7 +411,7 @@ func (d *Device) Seek(ctx context.Context, at time.Duration) error {
 // How long a device is given to answer a seek within the stream castor makes, and then to ask for the stream there. The
 // viewer's seek is answered within ten seconds even where the device does neither and is stopped (leaveWait).
 const (
-	servedSeekWait = 5 * time.Second
+	servedSeekWait = 7 * time.Second
 	servedAskWait  = time.Second
 )
 

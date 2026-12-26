@@ -42,7 +42,8 @@ type preparation struct {
 	// for the ones it holds (Android extension, embedded.go).
 	remuxSubtitles    []media.SubtitleTrack
 	originalSubtitles bool
-	// fetchesWhole is a device that fetches the whole source itself, from its start (Android extension, original.go).
+	// fetchesWhole is a device that plays the source's own file, whole, from its origin or through castor (Android
+	// extension, original.go).
 	fetchesWhole bool
 }
 

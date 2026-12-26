@@ -51,22 +51,33 @@ func (c *cast) seek(ctx context.Context, at time.Duration) error {
 	defer c.steering.Unlock()
 	if c.parked != nil {
 		// A cast castor stopped for the viewer's pause stays stopped where they move it.
-		if err := c.move(ctx, at, true); err != nil {
+		if err := c.move(ctx, recovery.Seek{At: at, Hold: true}); err != nil {
 			return err
 		}
 		c.park(at)
 		return nil
 	}
+	refused := false
 	if d := c.device.Load(); d != nil {
-		err := d.Seek(ctx, at)
-		if err == nil {
+		// A device may take half a minute to seek, which the end of the cast does not wait for.
+		seeking, cancel := context.WithCancel(ctx)
+		defer cancel()
+		defer context.AfterFunc(c.ctx, cancel)()
+		err := d.Seek(seeking, at)
+		switch {
+		case err == nil:
 			return nil
+		case c.ctx.Err() != nil:
+			return errEnded
+		case ctx.Err() != nil:
+			// No one waits for this seek any longer, and the device may yet make it.
+			return context.Cause(ctx)
 		}
-		if !errors.Is(err, lend.ErrNotNative) && !errors.Is(err, lend.ErrNotPlaying) {
+		if refused = !errors.Is(err, lend.ErrNotNative) && !errors.Is(err, lend.ErrNotPlaying); refused {
 			slog.InfoContext(ctx, "the device did not seek within its stream, so castor prepares one from there", "at", at, "error", err)
 		}
 	}
-	if err := c.move(ctx, at, false); err != nil {
+	if err := c.move(ctx, recovery.Seek{At: at, Refused: refused}); err != nil {
 		return err
 	}
 	c.moving(at)
@@ -83,17 +94,17 @@ func (c *cast) moving(at time.Duration) {
 	c.heard(head)
 }
 
-// move has recovery prepare the cast again from at, and, held, start it only once a move that is not held comes.
-func (c *cast) move(ctx context.Context, at time.Duration, held bool) error {
+// move has recovery prepare the cast again from where s asks, and, held, start it only once a move that is not held comes.
+func (c *cast) move(ctx context.Context, s recovery.Seek) error {
 	accepted := make(chan error, 1)
-	leaving := func() { c.device.Load().Leave(ctx, at) }
-	if held {
+	s.Accepted, s.Leaving = accepted, func() { c.device.Load().Leave(ctx, s.At) }
+	if s.Hold {
 		// The pause that parks the cast stops the device itself (park.go).
-		leaving = func() { c.device.Load().Reload(at) }
+		s.Leaving = func() { c.device.Load().Reload(s.At) }
 	}
 	select {
 	// Recovery leaves the device before it starts the next attempt, so that attempt's Play always comes after.
-	case c.seeks <- recovery.Seek{At: at, Hold: held, Accepted: accepted, Leaving: leaving}:
+	case c.seeks <- s:
 	default:
 		if c.ctx.Err() != nil {
 			return errEnded

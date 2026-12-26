@@ -1,6 +1,7 @@
 package cast
 
 import (
+	"context"
 	"net/url"
 	"slices"
 	"testing"
@@ -197,6 +198,94 @@ func TestADeviceThatAsksForItsStreamMakesTheSeekOrIsStoppedBeforeCastorDoes(t *t
 				if at := now.status.GetCasting().GetPlayhead().GetPosition().AsDuration(); at != 20*time.Minute {
 					t.Errorf("the playhead shows %v, want 20m", at)
 				}
+			})
+		})
+	}
+}
+
+// A Samsung that took more than ten seconds to load its file from where the viewer moved it was handed the same file again,
+// which it began anew. Castor waits for it, makes a stream from there only where the device refused, and holds up neither
+// the end of the cast nor a viewer who gave up.
+func TestADeviceSlowToSeekWithinItsFileIsWaitedFor(t *testing.T) {
+	for _, tt := range []struct {
+		name            string
+		takes           time.Duration
+		refuses         bool
+		endsAt, leaveAt time.Duration
+		moved, fails    bool
+		within          time.Duration
+	}{
+		{name: "it answers late", takes: 20 * time.Second, within: 20 * time.Second},
+		{name: "it refuses", takes: 8 * time.Second, refuses: true, moved: true, within: 8 * time.Second},
+		{name: "the cast ends meanwhile", takes: 20 * time.Second, endsAt: 3 * time.Second, fails: true, within: 3 * time.Second},
+		{name: "the viewer leaves meanwhile", takes: 20 * time.Second, leaveAt: 3 * time.Second, fails: true, within: 3 * time.Second},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				line := lend.NewLine()
+				t.Cleanup(line.Leave)
+				go func() {
+					for {
+						var cmd *mediav1.DeviceCommand
+						select {
+						case cmd = <-line.Outbox():
+						case <-line.Done():
+							return
+						}
+						call := cmd.GetCall()
+						if call == nil {
+							continue
+						}
+						go func() {
+							answer := &mediav1.AnswerRequest{CommandId: call.GetId(), Answer: &mediav1.AnswerRequest_Done_{Done: &mediav1.AnswerRequest_Done{}}}
+							if call.GetSeek() != nil {
+								time.Sleep(tt.takes)
+								if tt.refuses {
+									answer.Answer = &mediav1.AnswerRequest_Error{Error: &mediav1.DeviceError{Error: &mediav1.DeviceError_Message{Message: "Transition not available"}}}
+								}
+							}
+							line.Answer(answer)
+						}()
+					}
+				}()
+				ending, end := context.WithCancel(t.Context())
+				defer end()
+				c := &cast{ctx: ending, seeks: make(chan recovery.Seek)}
+				c.now = latest.New(view{status: &castorv1.CastStatus{State: &castorv1.CastStatus_Casting{Casting: &castorv1.CastingStatus{Attempt: 1}}}})
+				d := lend.NewDevice(line, media.Capabilities{}, func() {}, c.heard, func() {})
+				c.device.Store(d)
+				var moves []recovery.Seek
+				go func() {
+					select {
+					case s := <-c.seeks:
+						moves = append(moves, s)
+						s.Leaving()
+						s.Accepted <- nil
+					case <-line.Done():
+					}
+				}()
+				_ = d.Play(t.Context(), playback.Request{URL: &url.URL{Scheme: "http", Host: "castor"}, Stream: playback.Source{ContentType: media.MKV, Timeline: playback.Finite(time.Hour)}})
+				viewer, leave := context.WithCancel(t.Context())
+				defer leave()
+				if tt.endsAt > 0 {
+					time.AfterFunc(tt.endsAt, end)
+				}
+				if tt.leaveAt > 0 {
+					time.AfterFunc(tt.leaveAt, leave)
+				}
+				began := time.Now()
+				err := c.seek(viewer, 20*time.Minute)
+				if took := time.Since(began); took > tt.within+time.Second || (err != nil) != tt.fails {
+					t.Errorf("c.seek() = %v after %v, want it failed: %t within %v", err, took, tt.fails, tt.within)
+				}
+				synctest.Wait()
+				if (len(moves) == 1) != tt.moved || len(moves) > 1 {
+					t.Fatalf("%d streams were made from there, want one: %t", len(moves), tt.moved)
+				}
+				if tt.moved && (!moves[0].Refused || moves[0].At != 20*time.Minute) {
+					t.Errorf("recovery was asked %+v, want a stream from 20m for a device that refused", moves[0])
+				}
+				time.Sleep(time.Minute)
 			})
 		})
 	}

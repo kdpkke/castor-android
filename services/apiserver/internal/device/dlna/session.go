@@ -125,8 +125,8 @@ func (s *session) Play(ctx context.Context, playback device.Playback) error {
 			return fmt.Errorf("starting playback: %w", err)
 		}
 	}
-	if direct {
-		return s.startDirect(ctx, playback.URL, resumeAt)
+	if direct || resumeAt > 0 {
+		return s.startWhole(ctx, playback.URL, resumeAt)
 	}
 	return nil
 }
@@ -143,33 +143,37 @@ func captionLogURL(value string) string {
 	return "[external URL]"
 }
 
-func (s *session) startDirect(ctx context.Context, streamURL *url.URL, resumeAt time.Duration) error {
-	if err := s.awaitDirectStart(ctx, streamURL); err != nil || resumeAt <= 0 {
+// resumeWait is how long a renderer is given to reach the position its file is resumed at: its seek, and to say it is there.
+const resumeWait = seekPatience + 5*time.Second
+
+// startWhole confirms that the renderer plays the source's whole file, and moves it to resumeAt.
+func (s *session) startWhole(ctx context.Context, streamURL *url.URL, resumeAt time.Duration) error {
+	if err := s.awaitWholeStart(ctx, streamURL); err != nil || resumeAt <= 0 {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, resumeWait)
 	defer cancel()
+	sought := time.Now()
 	if err := s.Seek(ctx, resumeAt); err != nil {
-		return fmt.Errorf("resuming the origin URL: %w", err)
+		return fmt.Errorf("resuming the source file: %w", err)
 	}
 	// A renderer can acknowledge Seek and keep playing from the beginning.
-	target := resumeAt.Truncate(time.Second)
 	polls := time.NewTicker(300 * time.Millisecond)
 	defer polls.Stop()
 	for {
-		if head, err := s.Position(ctx); err == nil && head.At >= target && head.At <= target+3*time.Second {
+		if head, err := s.Position(ctx); err == nil && reached(head.At, resumeAt, sought) {
 			return nil
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("confirming the origin URL resumed at %s: %w", target, context.Cause(ctx))
+			return fmt.Errorf("confirming the source file resumed at %s: %w", resumeAt.Truncate(time.Second), context.Cause(ctx))
 		case <-polls.C:
 		}
 	}
 }
 
 // An acknowledgement is not proof that the renderer can download the origin.
-func (s *session) awaitDirectStart(ctx context.Context, streamURL *url.URL) error {
+func (s *session) awaitWholeStart(ctx context.Context, streamURL *url.URL) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	polls := time.NewTicker(500 * time.Millisecond)

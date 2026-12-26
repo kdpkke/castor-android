@@ -47,7 +47,10 @@ type Seek struct {
 	// Hold starts the attempt from At only once a later seek that does not hold comes, as while the viewer holds a
 	// device castor stopped for them because it has no pause of its own. An attempt that read At holds the cast itself
 	// instead, as its mover says, and makes the seek that resumes it from that read.
-	Hold     bool
+	Hold bool
+	// Refused is a device that would not move there within what it plays: handed the same file it would begin it anew
+	// and be sought once more, so castor makes a stream from there.
+	Refused  bool
 	Accepted chan<- error
 	// Leaving is called once the seek is taken, before the attempt from At starts.
 	Leaving func()
@@ -94,6 +97,10 @@ type Attempt struct {
 	// Delivery is carried per attempt because recovery may change it.
 	Delivery compose.DeliveryPreference
 
+	// Unmoved is a device that did not take the attempt from where it starts, which is then handed the stream castor
+	// makes that most devices play, without the Matroska that would carry its subtitles.
+	Unmoved bool
+
 	// Software encodes this link without hardware, after a hardware encode of it failed.
 	Software bool
 
@@ -116,6 +123,7 @@ type identity struct {
 	delivery      compose.DeliveryPreference
 	decode        media.Axes
 	optimizedLive bool
+	unmoved       bool
 	software      bool
 }
 
@@ -131,6 +139,7 @@ func (a Attempt) identify() identity {
 		delivery:      cmp.Or(a.Delivery, compose.DeliveryAuto),
 		decode:        a.Decode,
 		optimizedLive: a.OptimizedLive,
+		unmoved:       a.Unmoved,
 		software:      a.Software,
 	}
 }

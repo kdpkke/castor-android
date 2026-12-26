@@ -43,7 +43,7 @@ type Source struct {
 	ContentType string
 	// Direct means the receiver fetches the media bytes from the origin (Android extension).
 	Direct bool
-	// ResumeAt asks a direct receiver to seek once it loaded the whole source (Android extension).
+	// ResumeAt asks a receiver to seek once it loaded the whole source (Android extension).
 	ResumeAt time.Duration
 }
 

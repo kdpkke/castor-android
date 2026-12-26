@@ -101,10 +101,13 @@ func TestRequestedEmbeddedSubtitlesUseTheOriginalOrRemuxForDLNA(t *testing.T) {
 	for _, tt := range []struct {
 		name, file, contentType, want string
 		mkv, requested, original      bool
-		forceServe                    bool
+		forceServe, unmoved           bool
+		start                         time.Duration
 	}{
 		{name: "original Matroska", file: mkv, contentType: media.MKV, want: media.MKV, mkv: true, requested: true, original: true},
+		{name: "original Matroska taken up further in", file: mkv, contentType: media.MKV, want: media.MKV, mkv: true, requested: true, original: true, start: time.Second},
 		{name: "remux original file when serving is required", file: mkv, contentType: media.MKV, want: media.MKV, mkv: true, requested: true, forceServe: true},
+		{name: "a device that would not move within the original", file: mkv, contentType: media.MKV, want: media.MPEGTS, mkv: true, requested: true, forceServe: true, unmoved: true, start: time.Second},
 		{name: "remux selected language", file: mp4, contentType: media.MP4, want: media.MKV, mkv: true, requested: true},
 		{name: "no Matroska support", file: mkv, contentType: media.MKV, want: media.MPEGTS, requested: true},
 		{name: "no subtitle requested", file: mkv, contentType: media.MKV, want: media.MPEGTS, mkv: true},
@@ -132,9 +135,10 @@ func TestRequestedEmbeddedSubtitlesUseTheOriginalOrRemuxForDLNA(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), castTimeout)
 			defer cancel()
 			program := programFromStream(t, &source.Stream{URL: u, ContentType: tt.contentType})
+			program.Start = tt.start
 			attempt := recovery.Attempt{Try: 1, Program: program, Fetch: sourceFetchPlan(t, program, testReadDeadline)}
 			if tt.forceServe {
-				attempt.Delivery = compose.DeliveryServe
+				attempt.Delivery, attempt.Unmoved = compose.DeliveryServe, tt.unmoved
 			}
 			if err := cast.Run(ctx, attempt).Err; err != nil {
 				t.Fatal(err)
@@ -145,7 +149,7 @@ func TestRequestedEmbeddedSubtitlesUseTheOriginalOrRemuxForDLNA(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if !tt.original || handed.ContentType != tt.want || !bytes.Equal(dev.served, file) {
+				if !tt.original || handed.ContentType != tt.want || !bytes.Equal(dev.served, file) || handed.ResumeAt != tt.start || dev.handed.Begins != 0 {
 					t.Fatalf("unexpected original delivery: %+v (%d bytes)", handed, len(dev.served))
 				}
 			case playback.Served:

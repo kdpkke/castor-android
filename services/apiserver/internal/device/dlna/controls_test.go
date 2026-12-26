@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -106,7 +107,9 @@ func TestASeekRefusedWhileTheRendererSettlesIsAskedAgain(t *testing.T) {
 			{"taken once it plays again", 1, []string{"PLAYING"}, 2, 2, time.Second, false},
 			{"not asked while it still moves", 1, []string{"TRANSITIONING", "TRANSITIONING", "PLAYING"}, 2, 2, 2 * time.Second, false},
 			{"a held renderer too", 2, []string{"PAUSED_PLAYBACK"}, 3, 3, 2 * time.Second, false},
-			{"one that never takes it", 100, []string{"PLAYING"}, 6, 7, seekRetryFor, true},
+			{"one that loads for fifteen seconds", 1, append(slices.Repeat([]string{"TRANSITIONING"}, 30), "PLAYING"), 2, 2, 16 * time.Second, false},
+			{"one that never stops loading", 1, []string{"TRANSITIONING"}, 1, 1, seekPatience, true},
+			{"one that never takes it", 100, []string{"PLAYING"}, 12, 13, seekRetryFor, true},
 			{"one that holds no stream", 100, []string{"STOPPED"}, 1, 1, time.Second, true},
 		} {
 			var actions []string
@@ -130,6 +133,57 @@ func TestASeekRefusedWhileTheRendererSettlesIsAskedAgain(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A UE50RU7170 answers a seek once its picture is back, 8.7 s later or more. Cut off at ten, it had already been reading its
+// file from there for eight.
+func TestASeekTheRendererIsSlowToAnswerIsWaitedOut(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		// answers is when it answers the seek, there when it plays from the position asked, and before what it says until then.
+		answers, there time.Duration
+		before         string
+		took           time.Duration
+		fails          bool
+	}{
+		{name: "answered late", answers: 18 * time.Second, there: 18 * time.Second, before: "TRANSITIONING", took: 18 * time.Second},
+		{name: "never answered, though it plays from there", answers: time.Hour, there: 14500 * time.Millisecond, before: "TRANSITIONING", took: 15 * time.Second},
+		{name: "never answered, and playing on where it was", answers: time.Hour, there: time.Hour, before: "PLAYING", took: seekPatience, fails: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				began := time.Now()
+				var seeks atomic.Int32
+				s := renderer(func(action string) string {
+					moved := time.Since(began) >= tt.there
+					switch action {
+					case "Seek":
+						seeks.Add(1)
+						time.Sleep(tt.answers)
+					case "GetTransportInfo":
+						state := tt.before
+						if moved {
+							state = "PLAYING"
+						}
+						return "<CurrentTransportState>" + state + "</CurrentTransportState><CurrentTransportStatus>OK</CurrentTransportStatus>"
+					case "GetPositionInfo":
+						if moved {
+							return "<RelTime>0:20:00</RelTime>"
+						}
+						return "<RelTime>0:01:00</RelTime>"
+					}
+					return ""
+				})
+				abandonable(s)
+				s.played.Store(&handed{seekable: true, file: true})
+				err := s.Seek(t.Context(), 20*time.Minute)
+				if took := time.Since(began); (err != nil) != tt.fails || took != tt.took || seeks.Load() != 1 {
+					t.Errorf("Seek() = %v after %v and %d requests, want it failed: %t after %v and one", err, took, seeks.Load(), tt.fails, tt.took)
+				}
+				time.Sleep(2 * time.Hour)
+			})
+		})
+	}
 }
 
 func TestAPausedStreamCastorMakesIsNotPlayedToSeek(t *testing.T) {

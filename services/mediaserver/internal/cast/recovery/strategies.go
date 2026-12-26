@@ -144,8 +144,10 @@ var serveInstead = strategy{
 	action: ServeInstead,
 	apply: func(_ context.Context, c change) (Attempt, bool) {
 		a := c.attempt
-		// A device already served would refuse the next attempt's identical serve.
-		if a.Delivery == compose.DeliveryServe || a.Delivery == compose.DeliveryForward || !c.outcome.Evidence.Handoff {
+		// A device already served would refuse the next attempt's identical serve. One that would not resume the file it
+		// was forwarded is served a stream made from there.
+		resuming := a.Delivery == compose.DeliveryForward && a.Program.Start > 0
+		if a.Delivery == compose.DeliveryServe || a.Delivery == compose.DeliveryForward && !resuming || !c.outcome.Evidence.Handoff {
 			return a, false
 		}
 		if a.Delivery == compose.DeliveryPreferDirect || a.Delivery == compose.DeliveryRedirect {
@@ -161,7 +163,7 @@ var serveInstead = strategy{
 			}
 			return a, true
 		}
-		a.Delivery = compose.DeliveryServe
+		a.Delivery, a.Unmoved = compose.DeliveryServe, a.Program.Start > 0
 		return a, true
 	},
 }

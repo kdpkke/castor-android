@@ -74,6 +74,50 @@ func (s *session) watchHeldPlay(ctx context.Context, target *url.URL, answered <
 	}
 }
 
+// sendHeldSeek sends a seek to at, target on the renderer's clock, and keeps the request open for as long as ctx allows.
+// Unanswered past actionTimeout, the renderer is watched meanwhile: playing from there is the answer it has not sent yet.
+func (s *session) sendHeldSeek(ctx context.Context, target string, at time.Duration) error {
+	sent := time.Now()
+	answered := make(chan error, 1)
+	go func() {
+		answered <- s.perform(ctx, "Seek", &struct{ InstanceID, Unit, Target string }{"0", "REL_TIME", target})
+	}()
+	select {
+	case err := <-answered:
+		return err
+	case <-time.After(actionTimeout):
+	}
+	polls := time.NewTicker(heldPlayPoll)
+	defer polls.Stop()
+	last := transportState("unasked")
+	for {
+		state := s.state(ctx)
+		if state != last {
+			slog.InfoContext(ctx, "dlna renderer holds Seek unanswered", "device", s.name(), "target", target, "state", state,
+				"held_for", time.Since(sent).Round(time.Millisecond))
+			last = state
+		}
+		if state == statePlaying || state == statePaused {
+			if head, err := s.Position(ctx); err == nil && reached(head.At, at, sent) {
+				slog.InfoContext(ctx, "device confirmed the seek while it held it", "device", s.name(), "target", target,
+					"held_for", time.Since(sent).Round(time.Millisecond))
+				return nil
+			}
+		}
+		select {
+		case err := <-answered:
+			return err
+		case <-polls.C:
+		}
+	}
+}
+
+// reached is whether a renderer told at sent to play from target may be at now: there, or as far past it as it has played.
+func reached(now, target time.Duration, sent time.Time) bool {
+	target = target.Truncate(time.Second)
+	return now >= target && now <= target+time.Since(sent)+3*time.Second
+}
+
 const (
 	holdsHanded  = "the handed stream"
 	holdsAnother = "another stream"
