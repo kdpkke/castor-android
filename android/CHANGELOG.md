@@ -9,7 +9,11 @@ English one.
 - The TV list keeps looking for TVs while it is open, so a TV turned on meanwhile appears by itself. The search stops when the list is closed.
 - **Cast video** waits for the TV used last when it does not answer yet, and starts by itself once it is found. When it is not found, the TV list opens to choose another.
 - A TV that is slow to answer is no longer left out of the list, and one that never answers no longer hides the others.
-- A seek that a Samsung TV refuses because it is still busy with the last one is sent again, instead of preparing the video anew for ten seconds or more.
+- The video cast last starts again from where it was left when you cast it again, also after closing Castor. If it does not start from there, it is cast from its beginning.
+- Seeking on a Samsung TV no longer takes the video back to its beginning: a TV that needs long to move to another point is waited for, and one still busy with the last seek is asked again. Several quick taps on back or forward are sent as one seek.
+- Seeking or changing the settings during a cast keeps the original file, with the subtitles inside it, on TVs that play it as it is.
+- The time on screen moves every second instead of two or three seconds at a time.
+- A video from the phone that is cast again right after stopping it is no longer reported as not found.
 - When the network stops for a while, the picture quality is no longer lowered for a problem that is not the TV's.
 - A Chromecast searched for several times in a short while is no longer missed because of a connection it had closed.
 
@@ -19,7 +23,11 @@ English one.
 - L'elenco delle TV continua a cercare finché è aperto, e una TV accesa nel frattempo compare da sola. La ricerca si ferma quando chiudi l'elenco.
 - **Trasmetti sulla TV** aspetta l'ultima TV usata se non risponde ancora, e parte da solo appena viene trovata. Se non viene trovata, si apre l'elenco per sceglierne un'altra.
 - Una TV lenta a rispondere non resta più fuori dall'elenco, e una che non risponde mai non nasconde più le altre.
-- Uno spostamento che una TV Samsung rifiuta perché è ancora occupata con il precedente viene ripetuto, invece di preparare di nuovo il video per dieci secondi o più.
+- L'ultimo video trasmesso riparte da dove lo avevi lasciato quando lo trasmetti di nuovo, anche dopo aver chiuso Castor. Se da lì non parte, viene trasmesso dall'inizio.
+- Lo spostamento su una TV Samsung non riporta più il video all'inizio: se la TV impiega molto a raggiungere il nuovo punto Castor la aspetta, e se è ancora occupata con lo spostamento precedente glielo chiede di nuovo. Più tocchi ravvicinati su indietro o avanti diventano un solo spostamento.
+- Spostarsi o cambiare le impostazioni durante la trasmissione mantiene il file originale, con i sottotitoli che contiene, sulle TV che lo riproducono così com'è.
+- Il tempo sullo schermo avanza ogni secondo, invece di due o tre secondi alla volta.
+- Un video del telefono trasmesso di nuovo subito dopo averlo fermato non risulta più introvabile.
 - Quando la rete si ferma per un po', la qualità non viene più abbassata per un problema che non è della TV.
 - Una Chromecast cercata più volte in poco tempo non viene più persa per una connessione che la TV aveva chiuso.
 
