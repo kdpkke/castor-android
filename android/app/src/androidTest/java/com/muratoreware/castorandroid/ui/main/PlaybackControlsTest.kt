@@ -39,6 +39,27 @@ class PlaybackControlsTest {
     )
 
   @Test
+  fun theTimeMovesAtEachSecondBetweenTwoReportsAndStopsWhenPaused() {
+    val state = mutableStateOf(ready.copy(clock = PlaybackClock(30_000, PlaybackClock.now(), true)))
+    compose.setContent { CastorTheme { PlaybackControls(state.value, true, {}, {}, {}) } }
+    fun shown() =
+      compose
+        .onNodeWithTag("playback-position")
+        .fetchSemanticsNode()
+        .config[androidx.compose.ui.semantics.SemanticsProperties.Text]
+        .joinToString("")
+    val seen = linkedSetOf<String>()
+    compose.waitUntil(8000) { seen.add(shown()); "0:33" in seen }
+    // Nothing more was heard of the TV, and every second was shown.
+    assertEquals(listOf("0:30", "0:31", "0:32", "0:33"), seen.toList())
+    compose.runOnIdle { state.value = state.value.copy(paused = true, clock = PlaybackClock(33_000, PlaybackClock.now(), false)) }
+    compose.waitForIdle()
+    Thread.sleep(1500)
+    compose.mainClock.advanceTimeBy(1500)
+    assertEquals("0:33", shown())
+  }
+
+  @Test
   fun tapSeeksOnceAndHoldStopsAtRelease() {
     val steps = AtomicInteger()
     compose.setContent {

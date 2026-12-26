@@ -29,6 +29,8 @@ internal data class MediaControls(
   val durationMs: Long?,
   val canPause: Boolean,
   val canSeek: Boolean,
+  // The address the cast was asked with.
+  val source: String = "",
 ) {
   /** Where a step of [deltaMs] from the last reported position lands, within the video; null without a position. */
   fun stepped(deltaMs: Long): Long? {
@@ -63,6 +65,7 @@ internal data class MediaControls(
         durationMs = head.durationMs,
         canPause = head.canPause,
         canSeek = head.canSeek,
+        source = source,
       )
     }
   }
@@ -80,6 +83,8 @@ internal class CastMediaSession(
   private val show: (Notification) -> Unit,
   private val videoName: (String) -> String?,
   private val tvName: (castor.v1.DeviceOuterClass.Device) -> String,
+  // Told where the newest cast plays its video, at each reading, whether or not the app is on screen.
+  private val watched: (source: String, positionMs: Long, durationMs: Long) -> Unit = { _, _, _ -> },
 ) {
   private val session = MediaSession(context, "castor-cast")
   private val refreshing = Mutex()
@@ -126,6 +131,9 @@ internal class CastMediaSession(
         // An engine that did not answer this time says nothing about the cast; the next reading decides.
         return
       }
+    val at = controls?.positionMs
+    val length = controls?.durationMs
+    if (at != null && length != null) watched(controls.source, at, length)
     publish(controls)
   }
 

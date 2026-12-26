@@ -13,6 +13,7 @@ import android.os.PowerManager
 import com.muratoreware.castorandroid.data.DataRepository
 import com.muratoreware.castorandroid.data.Rpc
 import com.muratoreware.castorandroid.ui.main.CastOptions
+import com.muratoreware.castorandroid.ui.main.WatchedVideo
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -78,6 +79,10 @@ class CastorService : Service() {
         { notifications.notify(NOTIFICATION, it) },
         { videos?.name(it) },
         { device -> tvName(device, castOptions.television()) },
+        { source, at, length ->
+          val video = WatchedVideo(WatchedVideo.digest(videos?.uri(source)?.toString() ?: source), at, length)
+          if (video.replaces(castOptions.watched())) castOptions.watched(video)
+        },
       )
     browser = BrowserHost.acquire(this, this)
     val scrapingToken = UUID.randomUUID().toString()
@@ -263,7 +268,7 @@ class CastorService : Service() {
 
   private fun keepAwake(active: Boolean) {
     if (closed) return
-    if (!active && casting) bridge?.playbackEnded()
+    if (active) bridge?.playbackBegan() else if (casting) bridge?.playbackEnded()
     casting = active
     if (active) wake?.acquire(10 * 60 * 1000L) else if (wake?.isHeld == true) wake?.release()
   }

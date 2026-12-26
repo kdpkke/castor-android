@@ -19,6 +19,7 @@ import com.muratoreware.castorandroid.ui.main.AppLanguage
 import com.muratoreware.castorandroid.ui.main.CastOptions
 import com.muratoreware.castorandroid.ui.main.CastPhase
 import com.muratoreware.castorandroid.ui.main.MainScreenViewModel
+import com.muratoreware.castorandroid.ui.main.WatchedVideo
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -159,6 +160,16 @@ class CastorRuntimeTest {
   @Test
   fun aConvertedStreamIsSoughtByTheSamsungItself() = castFixture(false, samsung = true, seeks = true)
 
+  // The cast of a file whose subtitles only the file carries: changing its settings had the receiver handed a stream made
+  // from where it was, without them.
+  @Test
+  fun anOriginalFileRestartedFurtherInIsTheSameFileSoughtByTheReceiver() =
+    castFixture(false, quality = "native", samsung = true, resumes = true)
+
+  @Test
+  fun aReceiverSlowToLoadWhereTheViewerMovedItKeepsItsFile() =
+    castFixture(false, quality = "native", samsung = true, resumes = true, loadsFor = 12_500)
+
   @Test
   fun aSamsungThatRefusesTheSeekIsStoppedBeforeItIsHandedTheStreamFromThere() =
     castFixture(false, samsung = true, seeks = false)
@@ -172,6 +183,101 @@ class CastorRuntimeTest {
   @Test
   fun aSpeakerMovedWithinWhatTheReadHoldsIsHandedTheStreamFromThereAtOnce() =
     castFixture(false, speaker = true)
+
+  private suspend fun movesWithinItsFile(
+    loadsFor: Long,
+    data: DataRepository,
+    id: String,
+    loads: java.util.concurrent.atomic.AtomicInteger,
+    target: java.util.concurrent.atomic.AtomicLong,
+    source: String,
+    uri: () -> String,
+  ) =
+    if (loadsFor > 0) seeksWithoutStartingAnew(data, id, loads, target, uri)
+    else restartsOnTheSameFile(data, id, loads, target, source, uri)
+
+  private suspend fun restartsOnTheSameFile(
+    data: DataRepository,
+    id: String,
+    loads: java.util.concurrent.atomic.AtomicInteger,
+    target: java.util.concurrent.atomic.AtomicLong,
+    source: String,
+    uri: () -> String,
+  ) = kotlinx.coroutines.coroutineScope {
+    withTimeout(20_000) { while ((data.playback(id).positionMs ?: 0) < 8_000) delay(100) }
+    // The service keeps where the video is, for the next time it is cast.
+    val video = WatchedVideo.digest(source)
+    fun kept() = CastOptions(context).watched()?.takeIf { it.digest == video }?.positionMs ?: -1
+    assertTrue("Kept at ${kept()} ms", kept() >= 3_000)
+    // A receiver handed the file again is at its beginning for a moment: that is not where the viewer was.
+    val least = java.util.concurrent.atomic.AtomicLong(kept())
+    val keeping = launch(Dispatchers.IO) {
+      while (true) {
+        least.accumulateAndGet(kept(), Math::min)
+        delay(20)
+      }
+    }
+    val loaded = loads.get()
+    assertTrue("The receiver plays the file itself: ${uri()}", uri().endsWith("/source.mp4"))
+    data.restart(id)
+    withTimeout(30_000) { while (loads.get() == loaded || target.get() < 0) delay(50) }
+    assertTrue("The receiver is handed the same file, not a stream made from there: ${uri()}", uri().endsWith("/source.mp4"))
+    assertEquals("It is handed once", loaded + 1, loads.get())
+    assertTrue("It is sent back where it was: ${target.get()} s", target.get() in 4..15)
+    withTimeout(15_000) { while ((data.playback(id).positionMs ?: 0) < target.get() * 1000 + 3_000) delay(100) }
+    keeping.cancel()
+    assertTrue("The restart lost where the video was: ${least.get()} ms", least.get() >= 3_000)
+  }
+
+  // A receiver that takes longer than ten seconds to load, as a Samsung on a slow Wi-Fi: it is waited for, keeps the
+  // file it has, and is sought once more only when it is ready.
+  private suspend fun seeksWithoutStartingAnew(
+    data: DataRepository,
+    id: String,
+    loads: java.util.concurrent.atomic.AtomicInteger,
+    target: java.util.concurrent.atomic.AtomicLong,
+    uri: () -> String,
+  ) {
+    withTimeout(15_000) { while ((data.playback(id).positionMs ?: 0) < 1_000) delay(100) }
+    val loaded = loads.get()
+    val played = uri()
+    val asked = android.os.SystemClock.elapsedRealtime()
+    data.seek(id, 10_000)
+    val took = android.os.SystemClock.elapsedRealtime() - asked
+    assertTrue("The seek is waited for: $took ms", took >= 12_000)
+    assertEquals(10L, target.get())
+    assertEquals("The receiver keeps the file it plays", loaded, loads.get())
+    assertEquals(played, uri())
+    withTimeout(15_000) { while ((data.playback(id).positionMs ?: 0) < 12_000) delay(100) }
+  }
+
+  // The video cast last, cast again after it was stopped: the same file, taken up where it was left.
+  private suspend fun beginsWhereItWasLeft(
+    loadsFor: Long,
+    data: DataRepository,
+    receiver: Target,
+    source: String,
+    loads: java.util.concurrent.atomic.AtomicInteger,
+    target: java.util.concurrent.atomic.AtomicLong,
+    uri: () -> String,
+  ) {
+    val loaded = loads.get()
+    target.set(-1)
+    val id =
+      data.cast(
+        MainScreenViewModel.request(source, false, receiver, "native")
+          .toBuilder()
+          .setStart(com.google.protobuf.Duration.newBuilder().setSeconds(15))
+          .build()
+      )
+    withTimeout(30_000 + loadsFor) { while (loads.get() == loaded || target.get() < 0) delay(50) }
+    assertTrue("The receiver is handed the file itself: ${uri()}", uri().endsWith("/source.mp4"))
+    assertEquals("It is handed once", loaded + 1, loads.get())
+    assertEquals("It begins where it was left", 15L, target.get())
+    withTimeout(15_000 + loadsFor) { while ((data.playback(id).positionMs ?: 0) < 17_000) delay(100) }
+    assertEquals("It is not handed anything else", loaded + 1, loads.get())
+    data.stop(id)
+  }
 
   private fun castFixture(
     pixels: Boolean,
@@ -189,6 +295,9 @@ class CastorRuntimeTest {
     samsung: Boolean = false,
     // Whether the receiver makes the viewer's seek itself; null for a cast that is not sought.
     seeks: Boolean? = null,
+    resumes: Boolean = false,
+    // How long the receiver loads before it answers a seek, refusing any other meanwhile.
+    loadsFor: Long = 0,
   ) = runBlocking {
     grantPermissions()
     ActivityScenario.launch(MainActivity::class.java).use { activity ->
@@ -298,6 +407,9 @@ class CastorRuntimeTest {
         val stoppedAt = java.util.concurrent.atomic.AtomicInteger()
         val originReads = java.util.concurrent.atomic.AtomicInteger()
         val exhausted = java.util.concurrent.atomic.AtomicBoolean()
+        // Where the receiver was last told to seek, in seconds.
+        val target = java.util.concurrent.atomic.AtomicLong(-1)
+        val loading = java.util.concurrent.atomic.AtomicBoolean()
         val paused = java.util.concurrent.atomic.AtomicBoolean()
         // What the stream's response says of it, by which a Samsung decides whether it pauses.
         val features = java.util.concurrent.atomic.AtomicReference("")
@@ -519,7 +631,7 @@ class CastorRuntimeTest {
                     ""
                   }
                   "GetTransportInfo" ->
-                    "<CurrentTransportState>${if (paused.get()) "PAUSED_PLAYBACK" else if (playedOut()) "STOPPED" else "PLAYING"}</CurrentTransportState><CurrentTransportStatus>OK</CurrentTransportStatus><CurrentSpeed>1</CurrentSpeed>"
+                    "<CurrentTransportState>${if (loading.get()) "TRANSITIONING" else if (paused.get()) "PAUSED_PLAYBACK" else if (playedOut()) "STOPPED" else "PLAYING"}</CurrentTransportState><CurrentTransportStatus>OK</CurrentTransportStatus><CurrentSpeed>1</CurrentSpeed>"
                   "GetPositionInfo" -> {
                     val seconds =
                       if (stalledLive) 1L
@@ -539,9 +651,9 @@ class CastorRuntimeTest {
                     ""
                   }
                   "Seek" -> {
-                    val target = Regex("<Target>(\\d+):(\\d+):(\\d+)</Target>").find(request.body.readUtf8())!!
-                    val (hours, minutes, seconds) = target.groupValues.drop(1).map { it.toLong() }
-                    if (seeks != true)
+                    val asked = Regex("<Target>(\\d+):(\\d+):(\\d+)</Target>").find(request.body.readUtf8())!!
+                    val (hours, minutes, seconds) = asked.groupValues.drop(1).map { it.toLong() }
+                    if (seeks != true && !resumes || loadsFor > 0 && !loading.compareAndSet(false, true))
                       return xml(
                           """<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><s:Fault><faultcode>s:Client</faultcode><faultstring>UPnPError</faultstring><detail><UPnPError xmlns="urn:schemas-upnp-org:control-1-0"><errorCode>701</errorCode><errorDescription>Transition not available</errorDescription></UPnPError></detail></s:Fault></s:Body></s:Envelope>"""
                         )
@@ -549,7 +661,13 @@ class CastorRuntimeTest {
                     val at = hours * 3600 + minutes * 60 + seconds
                     playing.set(android.os.SystemClock.elapsedRealtime() - at * 1000)
                     exhausted.set(false)
-                    fetch("npt=$at.000-")
+                    target.set(at)
+                    // A file is sought by its bytes, a stream castor makes by its time.
+                    fetch(if (resumes) null else "npt=$at.000-")
+                    if (loadsFor > 0) {
+                      Thread.sleep(loadsFor)
+                      loading.set(false)
+                    }
                     ""
                   }
                   "Pause" -> {
@@ -719,6 +837,10 @@ class CastorRuntimeTest {
             assertEquals("Resume presses Play on what the receiver holds", played + 1, plays.get())
             assertEquals("Resume hands the receiver nothing new", loaded, loads.get())
             assertEquals("The receiver is not stopped", 0, stops.get())
+          }
+          if (resumes) {
+            movesWithinItsFile(loadsFor, data, id, loads, target, server.url("/video.mp4").toString()) { uri }
+            assertNull("The move does not end the cast: $ended", ended)
           }
           if (speaker) {
             withTimeout(15_000) { while (data.playback(id).positionMs == null) delay(100) }
@@ -930,6 +1052,8 @@ class CastorRuntimeTest {
               }
               assertNull(model!!.uiState.value.error)
             }
+            if (resumes)
+              beginsWhereItWasLeft(loadsFor, data, request.target, server.url("/video.mp4").toString(), loads, target) { uri }
           }
         } finally {
           fetches.cancel()

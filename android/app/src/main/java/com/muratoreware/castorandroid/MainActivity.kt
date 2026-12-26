@@ -57,6 +57,7 @@ class MainActivity : ComponentActivity() {
     val discovery = DeviceDiscovery(applicationContext)
     val options = CastOptions(applicationContext)
     model.searchWith { discovery.search(options) }
+    model.resumeWith { video -> options.watched()?.resumeAt(video) }
     // The share of the browser belongs to the view model: a recreated screen keeps it,
     // and each screen open at once has its own.
     browser = BrowserHost.acquire(model, this)

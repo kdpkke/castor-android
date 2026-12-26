@@ -132,8 +132,30 @@ data class PairingUiState(
 
 internal fun verdictKey(tv: SavedTv) = "${tv.type.number}|${tv.address}"
 
+// PlaybackClock carries a position on between two reports of the device, which are heard every two or three seconds, in
+// whole seconds and late.
+data class PlaybackClock(val fromMs: Long, val atMs: Long, val running: Boolean) {
+  // The clock stops where the device has not been heard moving for a while: it may be waiting for the video.
+  fun position(nowMs: Long): Long = if (running) fromMs + (nowMs - atMs).coerceIn(0, UNHEARD_MS) else fromMs
+
+  // A report is never ahead of the device, so one a little behind the clock was only late and does not take it back.
+  fun heard(positionMs: Long, nowMs: Long, running: Boolean): PlaybackClock {
+    val shown = position(nowMs)
+    return PlaybackClock(if (positionMs in shown - LATE_MS..shown) shown else positionMs, nowMs, running)
+  }
+
+  companion object {
+    private const val UNHEARD_MS = 5_000L
+    private const val LATE_MS = 3_000L
+
+    fun now(): Long = System.nanoTime() / 1_000_000
+  }
+}
+
 data class PlaybackUiState(
+  // positionMs is where the device last said it plays, and clock where it plays since.
   val positionMs: Long? = null,
+  val clock: PlaybackClock? = null,
   val durationMs: Long? = null,
   val paused: Boolean = false,
   val canPause: Boolean = false,
@@ -148,6 +170,34 @@ data class PlaybackUiState(
 ) {
   val canTogglePause: Boolean
     get() = available && canPause && !changingPause && !resuming && seekTargetMs == null
+
+  // Where the video is now, as far as the phone can tell.
+  fun position(nowMs: Long): Long? =
+    (clock?.position(nowMs) ?: positionMs)?.let { if (durationMs != null && durationMs > 0) it.coerceAtMost(durationMs) else it }
+
+  internal fun heard(remote: PlaybackObservation, nowMs: Long): PlaybackUiState {
+    val running = !remote.paused && !remote.resuming
+    val at = remote.positionMs
+    return copy(
+      positionMs = at,
+      clock =
+        when {
+          at == null -> null
+          // Nothing said before, or a seek: the video is where the device says.
+          clock == null || seekTargetMs != null -> PlaybackClock(at, nowMs, running)
+          // The same report read again is not news of the device.
+          at == positionMs && running == clock.running -> clock
+          else -> clock.heard(at, nowMs, running)
+        },
+      durationMs = remote.durationMs,
+      paused = remote.paused,
+      canPause = remote.canPause,
+      canSeek = remote.canSeek,
+      available = at != null,
+      pauseless = remote.pauseless,
+      resuming = remote.resuming,
+    )
+  }
 }
 
 class MainScreenViewModel : ViewModel() {
@@ -179,7 +229,11 @@ class MainScreenViewModel : ViewModel() {
   private var searchedAt: Long? = null
   private var submission: Job? = null
   // The last cast asked for, cast again once the TV it was refused by is paired.
-  private var lastCast: (() -> Unit)? = null
+  private var lastCast: ((fromStart: Boolean) -> Unit)? = null
+  // Where the video cast last had got to, by its address; null to play it from its start.
+  private var resumeAt: (String) -> Long? = { null }
+  // The casts asked to begin where their video was left, and how each is cast from its start instead.
+  private val resumed = mutableMapOf<String, () -> Unit>()
   private var recovery: Job? = null
   private var composing = false
   // The work that is using the running engine, as opposed to work still waiting for one.
@@ -214,6 +268,10 @@ class MainScreenViewModel : ViewModel() {
 
   internal fun searchWith(find: suspend () -> List<Device>) {
     search = find
+  }
+
+  internal fun resumeWith(at: (String) -> Long?) {
+    resumeAt = at
   }
 
   // With an engine that starts when asked, the screen is ready before any engine runs.
@@ -484,7 +542,7 @@ class MainScreenViewModel : ViewModel() {
         if (pairingHold?.target == pairing.target) pairingOver()
         if (uiState.value.pairing?.target == pairing.target)
           uiState.value = uiState.value.copy(pairing = null)
-        lastCast?.invoke()
+        lastCast?.invoke(false)
       } catch (error: Exception) {
         if (error is CancellationException) throw error
         val wrong = (error.cause as? ConnectException)?.code == Code.INVALID_ARGUMENT
@@ -628,12 +686,15 @@ class MainScreenViewModel : ViewModel() {
     localVideo: LocalVideo? = null,
     automatic: Boolean = false,
     preferDirectDlna: Boolean = false,
+    // The video cast last is taken up where it was left, unless this is set.
+    fromStart: Boolean = false,
   ) {
     if (!uiState.value.ready || uiState.value.recovering || submission?.isActive == true) return
     if (engine == null && repository == null) return
-    lastCast = {
-      cast(url, page, target, maxHeight, subtitles, receiverName, subtitleLanguage, localVideo, automatic, preferDirectDlna)
+    val castAgain = { start: Boolean ->
+      cast(url, page, target, maxHeight, subtitles, receiverName, subtitleLanguage, localVideo, automatic, preferDirectDlna, start)
     }
+    lastCast = castAgain
     submission = viewModelScope.launch {
       try {
         // The engine stays for the request, and for the cast once it is followed.
@@ -735,11 +796,23 @@ class MainScreenViewModel : ViewModel() {
                 }
                 .build()
           }
+          val start = if (fromStart) null else resumeAt(localVideo?.uri?.toString() ?: url)
+          if (start != null) {
+            Log.i(DebugLog.APP_TAG, "This video was cast last: asking to take it up at ${start / 1000} s")
+            request =
+              request
+                .toBuilder()
+                .setStart(
+                  com.google.protobuf.Duration.newBuilder().setSeconds(start / 1000).setNanos((start % 1000).toInt() * 1_000_000)
+                )
+                .build()
+          }
           val cast = pending.toBuilder()
             .setSource(request.source)
             .setPreferences(request.preferences)
             .setId(data.cast(request))
             .build()
+          if (start != null) resumed[cast.id] = { castAgain(true) }
           composing = false
           follow(cast)
           uiState.value = uiState.value.copy(selectedCastId = cast.id)
@@ -771,7 +844,19 @@ class MainScreenViewModel : ViewModel() {
           if (repository !== data || session(cast.id) == null) return@watch
           if (event.hasEnded()) {
             val ended = event.ended
+            // A video that would not begin where it was left is cast once more, from its start.
+            val fromStart =
+              resumed.remove(cast.id)?.takeIf {
+                ended.hasFailed() &&
+                  ended.failed.code == FailureCode.FAILURE_CODE_PLAYBACK_FAILED &&
+                  session(cast.id)?.let { it.cast.status.hasCasting() && it.cast.status.casting.hasHandover() } != true
+              }
             forget(cast.id)
+            if (fromStart != null) {
+              Log.i(DebugLog.APP_TAG, "Cast ${cast.id} did not begin where its video was left: casting it from its start")
+              fromStart()
+              return@watch
+            }
             val unpaired =
               ended.hasFailed() && ended.failed.code == FailureCode.FAILURE_CODE_PAIRING_REQUIRED
             uiState.value =
@@ -962,7 +1047,7 @@ class MainScreenViewModel : ViewModel() {
 
   fun seekBy(deltaMs: Long) {
     val current = uiState.value.playback
-    val position = current.seekTargetMs ?: current.positionMs ?: return
+    val position = current.seekTargetMs ?: current.position(PlaybackClock.now()) ?: return
     seekTo(position + deltaMs)
   }
 
@@ -991,6 +1076,11 @@ class MainScreenViewModel : ViewModel() {
     work.seek = viewModelScope.launch {
       try {
         while (true) {
+          // A run of taps, or a held button, is one seek to where it ends: a TV loads its video again at each.
+          do {
+            val waiting = work.queuedSeek
+            delay(SEEK_SETTLE_MILLIS)
+          } while (work.queuedSeek != waiting)
           val next = work.queuedSeek ?: break
           work.queuedSeek = null
           val remote = data.seek(id, next)
@@ -998,7 +1088,6 @@ class MainScreenViewModel : ViewModel() {
           showPlayback(id, remote)
           if (work.queuedSeek == null)
             update(id) { it.copy(playback = it.playback.copy(seekTargetMs = null)) }
-          delay(400)
         }
       } catch (error: Exception) {
         if (error is CancellationException) throw error
@@ -1019,21 +1108,7 @@ class MainScreenViewModel : ViewModel() {
   }
 
   private fun showPlayback(id: String, remote: PlaybackObservation) {
-    update(id) {
-      it.copy(
-        playback =
-          it.playback.copy(
-            positionMs = remote.positionMs,
-            durationMs = remote.durationMs,
-            paused = remote.paused,
-            canPause = remote.canPause,
-            canSeek = remote.canSeek,
-            available = remote.positionMs != null,
-            pauseless = remote.pauseless,
-            resuming = remote.resuming,
-          )
-      )
-    }
+    update(id) { it.copy(playback = it.playback.heard(remote, PlaybackClock.now())) }
   }
 
   private fun playbackFailed(id: String, error: Exception) {
@@ -1086,6 +1161,8 @@ class MainScreenViewModel : ViewModel() {
   companion object {
     // Between two searches of the open picker; each one listens for about four seconds itself.
     private const val LISTEN_PAUSE_MILLIS = 1_000L
+    // Held, the button steps every 300 ms.
+    private const val SEEK_SETTLE_MILLIS = 400L
 
     // A TV leaves the open picker once this many searches in a row have missed it.
     private const val KEPT_SEARCHES = 3

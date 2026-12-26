@@ -171,8 +171,12 @@ class BrowserServer(
     scope.cancel()
   }
 
+  fun playbackBegan() {
+    videos?.playbackBegan()
+  }
+
   fun playbackEnded() {
-    videos?.clear()
+    videos?.playbackEnded()
     playlists.clear()
   }
 }

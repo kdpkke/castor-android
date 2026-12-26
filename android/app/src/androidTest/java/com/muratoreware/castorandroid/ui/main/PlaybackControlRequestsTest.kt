@@ -58,13 +58,15 @@ class PlaybackControlRequestsTest {
       compose.runOnIdle { fixture.model.seekBy(10_000) }
       assertTrue(fixture.firstSeek.await(5, TimeUnit.SECONDS))
       compose.runOnIdle { repeat(8) { fixture.model.seekBy(10_000) } }
-      assertEquals(listOf(40_000L), fixture.seeks.toList())
+      // Ten seconds from where the video is by now: the TV was last heard at thirty, and it plays on.
+      val first = fixture.seeks.single()
+      assertTrue("$first", first in 40_000L..45_000L)
       fixture.releaseSeek.countDown()
       compose.waitUntil(5000) {
         fixture.seeks.size == 2 && fixture.model.uiState.value.playback.seekTargetMs == null
       }
-      assertEquals(listOf(40_000L, 120_000L), fixture.seeks.toList())
-      assertEquals(120_000L, fixture.model.uiState.value.playback.positionMs)
+      assertEquals(listOf(first, first + 80_000), fixture.seeks.toList())
+      assertEquals(first + 80_000, fixture.model.uiState.value.playback.positionMs)
       assertEquals("existing-player", fixture.model.uiState.value.castId)
       assertEquals(0, fixture.submissions.get())
       assertEquals(0, fixture.stops.get())
@@ -80,13 +82,15 @@ class PlaybackControlRequestsTest {
       fixture.ready()
       compose.runOnIdle { fixture.model.seekBy(10_000) }
       assertTrue(fixture.firstSeek.await(5, TimeUnit.SECONDS))
+      val target = fixture.seeks.single()
+      assertTrue("$target", target in 40_000L..45_000L)
       compose.runOnIdle { fixture.model.togglePlaybackPause() }
-      assertEquals(40_000L, fixture.model.uiState.value.playback.seekTargetMs)
+      assertEquals(target, fixture.model.uiState.value.playback.seekTargetMs)
       assertFalse(fixture.model.uiState.value.playback.changingPause)
       assertEquals(1, fixture.controls.get())
       fixture.releaseSeek.countDown()
       compose.waitUntil(5000) { fixture.model.uiState.value.playback.seekTargetMs == null }
-      assertEquals(40_000L, fixture.model.uiState.value.playback.positionMs)
+      assertEquals(target, fixture.model.uiState.value.playback.positionMs)
       compose.runOnIdle { fixture.model.togglePlaybackPause() }
       compose.waitUntil(5000) {
         fixture.model.uiState.value.playback.paused &&

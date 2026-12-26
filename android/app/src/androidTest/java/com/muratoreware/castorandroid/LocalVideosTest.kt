@@ -68,6 +68,12 @@ class LocalVideosTest {
         .use {
           assertEquals(404, it.code)
         }
+      bridge.playbackBegan()
+      // The same video asked for again as its cast ends, whichever is heard first: it is there for the next cast.
+      assertEquals(url, bridge.videos.register(video))
+      bridge.playbackEnded()
+      read().use { assertArrayEquals(bytes, it.body.bytes()) }
+      bridge.playbackBegan()
       bridge.playbackEnded()
       read().use { assertEquals(404, it.code) }
     } finally {

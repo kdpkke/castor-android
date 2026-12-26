@@ -21,8 +21,10 @@ class LocalVideos(private val resolver: ContentResolver, private val baseUrl: St
   AutoCloseable {
   private val videos = ConcurrentHashMap<String, LocalVideo>()
   private val connections = ConcurrentHashMap.newKeySet<Transfer>()
+  // The videos registered since a cast last began: a cast that ends does not take away the one asked right after it.
+  private val awaited = ConcurrentHashMap.newKeySet<String>()
 
-  private class Transfer(val socket: Socket) : AutoCloseable {
+  private class Transfer(val socket: Socket, val path: String) : AutoCloseable {
     val cancellation = CancellationSignal()
     private var input: InputStream? = null
 
@@ -43,22 +45,27 @@ class LocalVideos(private val resolver: ContentResolver, private val baseUrl: St
     }
   }
 
-  fun register(video: LocalVideo): String {
-    videos.entries
-      .firstOrNull { it.value == video }
-      ?.let {
-        return baseUrl + it.key
-      }
+  fun register(video: LocalVideo): String =
+    synchronized(videos) {
+      val path = videos.entries.firstOrNull { it.value == video }?.key ?: add(video)
+      awaited.add(path)
+      baseUrl + path
+    }
+
+  private fun add(video: LocalVideo): String {
     val extension =
       video.name.substringAfterLast('.', "bin").lowercase(Locale.ROOT).takeIf {
         it.matches(Regex("[a-z0-9]{1,10}"))
       } ?: "bin"
     val path = "/files/${UUID.randomUUID()}/video.$extension"
     videos[path] = video
-    return baseUrl + path
+    return path
   }
 
   fun name(url: String): String? = videos[url.removePrefix(baseUrl)]?.name
+
+  // The phone's own address of the video served at url, which stays the same from one run of Castor to the next.
+  fun uri(url: String): Uri? = videos[url.removePrefix(baseUrl)]?.uri
 
   // serve() can answer byte ranges only when the provider gives it a length.
   suspend fun supportsByteRanges(video: LocalVideo): Boolean =
@@ -86,7 +93,7 @@ class LocalVideos(private val resolver: ContentResolver, private val baseUrl: St
       reply("405 Method Not Allowed", "Allow: GET, HEAD\r\nContent-Length: 0\r\n")
       return
     }
-    val transfer = Transfer(socket)
+    val transfer = Transfer(socket, path)
     synchronized(videos) {
       if (videos[path] != video) {
         reply("404 Not Found", "Content-Length: 0\r\n")
@@ -150,16 +157,17 @@ class LocalVideos(private val resolver: ContentResolver, private val baseUrl: St
     }
   }
 
-  fun clear() {
+  fun playbackBegan() = awaited.clear()
+
+  fun playbackEnded() =
     synchronized(videos) {
-      videos.clear()
-      connections.forEach { runCatching { it.close() } }
-      connections.clear()
+      videos.keys.retainAll(awaited)
+      connections.filter { it.path !in awaited }.forEach { runCatching { it.close() } }
     }
-  }
 
   override fun close() {
-    clear()
+    playbackBegan()
+    playbackEnded()
     releaseUnused(resolver, emptySet())
   }
 

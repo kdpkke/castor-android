@@ -20,6 +20,8 @@ Questions and requests: [open an issue on GitHub](https://github.com/kdpkke/cast
 - Your settings: chosen TVs and their addresses, language, appearance and casting options.
 - Pairing keys for AirPlay and FCast receivers.
 - Cookies and site data of the pages you open in Castor's built-in browser.
+- How far the video you cast last had got, to take it up from there. The video is kept as
+  a digest, not as its address or name.
 - Speech models downloaded for generated subtitles.
 - The debug log, only while debug mode is on.
 

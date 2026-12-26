@@ -100,6 +100,44 @@ class EngineDemandModelTest {
   }
 
   @Test
+  fun theVideoCastLastBeginsWhereItWasLeftAndFromItsStartWhereThatFails() {
+    val demand = FakeDemand()
+    val model = newModel(demand)
+    val api = newEngine()
+    onMain { model.resumeWith { asked -> 90_500L.takeIf { asked == video } } }
+    start(demand, model, api)
+    onMain { model.cast(video, false, pinned("192.0.2.10:8009"), "1080", "off") }
+    until(what = "the cast to be watched") { api.castIds.size == 1 && api.castIds[0] in api.watched }
+    assertEquals(90L, api.submissions[0].start.seconds)
+    assertEquals(500_000_000, api.submissions[0].start.nanos)
+    // The TV would not begin there: the same video is asked for once more, from its start, and nothing is said of it.
+    api.end(api.castIds[0], failed(FailureCode.FAILURE_CODE_PLAYBACK_FAILED, "The TV refused it"))
+    until(what = "the cast to be asked from its start") { api.castIds.size == 2 && api.castIds[1] in api.watched }
+    assertFalse(api.submissions[1].hasStart())
+    assertNull(model.uiState.value.failure)
+    // It fails from its start too: that is what the viewer is told, and nothing more is tried.
+    api.end(api.castIds[1], failed(FailureCode.FAILURE_CODE_PLAYBACK_FAILED, "The TV refused it"))
+    until(what = "the failure to be shown") { model.uiState.value.failure != null }
+    Thread.sleep(500)
+    assertEquals(2, api.castIds.size)
+  }
+
+  @Test
+  fun aFailureThatIsNotOfWhereItBeginsIsShownAtOnce() {
+    val demand = FakeDemand()
+    val model = newModel(demand)
+    val api = newEngine()
+    onMain { model.resumeWith { 90_000L } }
+    start(demand, model, api)
+    onMain { model.cast(video, false, pinned("192.0.2.10:8009"), "1080", "off") }
+    until(what = "the cast to be watched") { api.castIds.size == 1 && api.castIds[0] in api.watched }
+    api.end(api.castIds[0], failed(FailureCode.FAILURE_CODE_DEVICE_UNREACHABLE, "The TV is off"))
+    until(what = "the failure to be shown") { model.uiState.value.failure != null }
+    Thread.sleep(500)
+    assertEquals(1, api.castIds.size)
+  }
+
+  @Test
   fun hearingTheSameAbsenceAgainDoesNotCancelACastBeingAsked() {
     // Hearing that there is no engine again does not cancel a cast that is waiting for one.
     val demand = FakeDemand()

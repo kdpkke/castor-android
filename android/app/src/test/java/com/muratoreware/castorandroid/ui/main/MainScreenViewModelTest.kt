@@ -47,6 +47,70 @@ class MainScreenViewModelTest {
     )
   }
 
+  private fun heardAt(positionMs: Long?, paused: Boolean = false) =
+    com.muratoreware.castorandroid.data.PlaybackObservation(positionMs, 3600_000, paused, canPause = true, canSeek = true)
+
+  @Test
+  fun theTimeShownMovesAtEachSecondHoweverTheDeviceIsHeard() {
+    // The engine asks the TV about every second, the app asks the engine about every second, and the TV answers in whole
+    // seconds: what is heard of a video playing on time jumps by two and three.
+    var state = PlaybackUiState()
+    var engineSaid = 0L
+    val heard = mutableListOf<Long>()
+    val shown = mutableListOf<Long>()
+    for (now in 0L..60_000L step 10) {
+      if (now % 1_370 == 0L) engineSaid = now / 1000 * 1000
+      if (now % 1_050 == 0L) {
+        state = state.heard(heardAt(engineSaid), now)
+        heard += engineSaid / 1000
+      }
+      shown += state.position(now)!! / 1000
+      assertTrue("At $now it shows ${state.position(now)}", now - state.position(now)!! in 0..1_000)
+    }
+    assertTrue("What is heard jumps", heard.zipWithNext().any { (a, b) -> b - a >= 2 })
+    assertEquals("Every second is shown, in order and once", (0L..shown.last()).toList(), shown.distinct())
+    assertEquals(shown.sorted(), shown)
+  }
+
+  @Test
+  fun theTimeShownFollowsTheDeviceWhenItStopsSeeksOrPauses() {
+    val playing = PlaybackUiState().heard(heardAt(100_000), 0)
+    // A TV waiting for the video keeps saying the same: the clock does not run on without it.
+    var stalled = playing
+    for (now in 1_000L..30_000L step 1_000) stalled = stalled.heard(heardAt(100_000), now)
+    assertEquals(105_000L, stalled.position(30_000))
+    assertEquals("It starts again from where the TV is", 101_000L, stalled.heard(heardAt(101_000), 31_000).position(31_000))
+    // The viewer's own seek, however short, is not taken for a late report.
+    val back = playing.copy(seekTargetMs = 101_000).heard(heardAt(101_000), 3_000).copy(seekTargetMs = null)
+    assertEquals(101_000L, back.position(3_000))
+    assertEquals(102_000L, back.position(4_000))
+    // Paused, the time stays where it was shown, and does not step back to a report that was late.
+    val paused = playing.heard(heardAt(101_000, paused = true), 2_500)
+    assertEquals(102_500L, paused.position(2_500))
+    assertEquals(102_500L, paused.position(60_000))
+    assertEquals(103_500L, paused.heard(heardAt(101_000), 60_000).position(61_000))
+    // It never runs past the end, and says nothing where the device does not.
+    assertEquals(3600_000L, PlaybackUiState().heard(heardAt(3599_000), 0).position(4_000))
+    assertNull(playing.heard(heardAt(null), 1_000).position(1_000))
+  }
+
+  @Test
+  fun onlyTheVideoCastLastIsTakenUpWhereItWasLeftAndNotAtEitherEnd() {
+    val film = "https://example.org/film.mkv?token=secret"
+    fun at(seconds: Long) = WatchedVideo(WatchedVideo.digest(film), seconds * 1000, 3600_000)
+    assertEquals(1_800_000L, at(1800).resumeAt(film))
+    assertNull(at(1800).resumeAt("https://example.org/another.mkv"))
+    assertNull("It had hardly begun", at(9).resumeAt(film))
+    assertNull("It was as good as over", at(3550).resumeAt(film))
+    assertFalse("Its address is not kept", at(1800).toString().contains("example.org"))
+
+    assertTrue(at(1800).replaces(null))
+    assertFalse("Read every second, it is not written every second", at(1803).replaces(at(1800)))
+    assertTrue(at(1805).replaces(at(1800)))
+    assertTrue("Moved back, too", at(60).replaces(at(1800)))
+    assertTrue(at(1800).replaces(at(1800).copy(digest = WatchedVideo.digest("another"))))
+  }
+
   @Test
   fun legacyEntriesFollowTheirReceiverWhileManualOnesKeepTheirAddress() {
     val device =

@@ -29,6 +29,26 @@ internal val receiverTypes =
     DeviceType.DEVICE_TYPE_FCAST,
   )
 
+// Where the video cast last had got to. The video is known by a digest: its address is not written to the phone.
+internal data class WatchedVideo(val digest: String, val positionMs: Long, val durationMs: Long) {
+  // Where to take the video up, null to play it from its start: it had hardly begun, or was as good as over.
+  fun resumeAt(video: String): Long? =
+    positionMs.takeIf { digest == digest(video) && it >= HARDLY_BEGUN_MS && durationMs - it >= AS_GOOD_AS_OVER_MS }
+
+  // Whether this is worth writing over what was written before: it is read every second.
+  fun replaces(written: WatchedVideo?): Boolean =
+    written == null || digest != written.digest || kotlin.math.abs(positionMs - written.positionMs) >= WRITTEN_EVERY_MS
+
+  companion object {
+    private const val HARDLY_BEGUN_MS = 10_000L
+    private const val AS_GOOD_AS_OVER_MS = 60_000L
+    private const val WRITTEN_EVERY_MS = 5_000L
+
+    fun digest(video: String): String =
+      java.security.MessageDigest.getInstance("SHA-256").digest(video.toByteArray()).joinToString("") { "%02x".format(it) }
+  }
+}
+
 enum class VideoSourceMode {
   Automatic,
   WebPage,
@@ -182,6 +202,20 @@ class CastOptions(private val context: Context) {
       .putBoolean("tv-manual", tv.manual)
       .putInt("tv-type", tv.type.number)
       .putStringSet("tv-paired-for", tv.pairedFor)
+      .apply()
+  }
+
+  internal fun watched(): WatchedVideo? {
+    val digest = preferences.getString("watched-video", null) ?: return null
+    return WatchedVideo(digest, preferences.getLong("watched-position", 0), preferences.getLong("watched-duration", 0))
+  }
+
+  internal fun watched(video: WatchedVideo) {
+    preferences
+      .edit()
+      .putString("watched-video", video.digest)
+      .putLong("watched-position", video.positionMs)
+      .putLong("watched-duration", video.durationMs)
       .apply()
   }
 

@@ -53,7 +53,17 @@ internal fun PlaybackControls(
       if (it is DragInteraction.Cancel) draggedPosition = null
     }
   }
-  val position = draggedPosition ?: state.seekTargetMs ?: state.positionMs
+  // The device is heard every two or three seconds; in between, the time shown moves on at each second.
+  val playing by
+    produceState(state.position(PlaybackClock.now()), state) {
+      while (isActive) {
+        val at = state.position(PlaybackClock.now())
+        value = at
+        if (at == null || state.clock?.running != true) break
+        delay(1000 - at % 1000)
+      }
+    }
+  val position = draggedPosition ?: state.seekTargetMs ?: playing
   val canSeek =
     enabled && state.available && state.canSeek && duration != null && !state.changingPause
   val positionLabel = stringResource(R.string.playback_position)
