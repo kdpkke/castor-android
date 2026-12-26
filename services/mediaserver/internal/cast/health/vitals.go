@@ -30,6 +30,10 @@ type Vitals struct {
 	// Samples counts the speeds the producer stated, none before its first packet.
 	Samples int
 
+	// cutOff is a read that goes on but has brought nothing for quietSpan. The device is sent what castor reads over the same
+	// network, which is then down for both: what the device takes meanwhile says nothing of its link.
+	cutOff bool
+
 	// rate is media made per wall-clock second over the last rateSpan, which is what the producer delivers now.
 	rate float64
 
@@ -133,7 +137,7 @@ func (h Vitals) Intake() media.Bitrate {
 
 // choking is a device whose link is short of the cast: by its own playhead where it reports one, else by the bytes it took.
 func (h Vitals) choking() bool {
-	if !h.switchable || h.sinceChange < settle {
+	if !h.switchable || h.sinceChange < settle || h.cutOff {
 		return false
 	}
 	if h.paceKnown {
@@ -261,6 +265,9 @@ const (
 
 	// intakeSpan is how far back the rate a device takes the cast at is measured, long enough to ride out reads in bursts.
 	intakeSpan = 20 * time.Second
+
+	// quietSpan is longer than a paced read waits between ten-second segments of a live program, which it reads at twice its pace.
+	quietSpan = 8 * time.Second
 
 	// chokedBelow is the share of playback a device must take for its link to count as carrying the cast.
 	chokedBelow = 0.9

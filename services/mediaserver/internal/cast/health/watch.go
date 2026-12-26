@@ -61,7 +61,7 @@ type Observer struct {
 
 func Observe(m Monitor) *Observer {
 	now := time.Now()
-	o := &Observer{m: m, start: now, grew: now, kept: now, made: now}
+	o := &Observer{m: m, start: now, grew: now, kept: now, made: now, brought: now}
 	o.trail = media.Trail{Span: rateSpan}
 	o.reading = newReading(m.Playhead)
 	o.asked = newPacing(m.MaxBitrate, m.Asked)

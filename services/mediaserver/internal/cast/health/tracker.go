@@ -31,6 +31,10 @@ type tracker struct {
 	// kept is when the rate last kept up with playback.
 	kept time.Time
 
+	// brought is when the read last brought media, and broughtTo how far into it.
+	brought   time.Time
+	broughtTo time.Duration
+
 	// samples counts the speeds the producer stated, not the N/A it prints before.
 	sample  media.Progress
 	samples int
@@ -136,6 +140,18 @@ func (t *tracker) read(ctx context.Context) (Vitals, error) {
 			}
 		default:
 		}
+	}
+
+	if t.m.Telemetry != nil {
+		if h.Position != t.broughtTo {
+			if now.Sub(t.brought) >= quietSpan {
+				// Back on, the device is measured afresh: what it took and played while the network was down is not its link's.
+				slog.InfoContext(ctx, "the read goes on after it brought nothing", "gate", t.m.Subject, "for", now.Sub(t.brought).Round(time.Second))
+				t.reading.restart()
+			}
+			t.broughtTo, t.brought = h.Position, now
+		}
+		h.cutOff = !h.ended && now.Sub(t.brought) >= quietSpan
 	}
 
 	if a := t.m.Audience; a != nil {
